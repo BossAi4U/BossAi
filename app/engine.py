@@ -270,6 +270,7 @@ class Engine:
         try:
             from app.studio.studio import Studio
             self.studio = Studio(self, s.base_dir, media_out, s.multimodal.comfyui_url)
+            self.studio.start_auto_resume()     # stories a restart stopped carry on by themselves
         except Exception as e:  # noqa: BLE001 — the studio must never stop the engine
             log.error("Story Studio could not start: %s", e)
         self.media.register(
@@ -440,6 +441,8 @@ class Engine:
         self.queue.register("agent", agent_handler)
 
     async def shutdown(self) -> None:
+        if self.studio is not None:
+            self.studio.stop_auto_resume()
         if self.autopilot is not None:
             await self.autopilot.stop()
         await self.monitor.stop()

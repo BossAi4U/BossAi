@@ -282,6 +282,76 @@ def test_fast_hd_story_batches_the_gpu_work_and_keeps_faces(gpu):
     assert st.story(done["id"])["estimate"]["clips_left"] == 0
 
 
+def _planned_story(st, cid):
+    async def go():
+        s = await st.create_story(title="Ali ki patang", idea="Ali flies a kite",
+                                  characters=[cid], minutes=0.5)
+        await st.tasks[f"s:{s['id']}"]
+        return s["id"]
+    return asyncio.run(go())
+
+
+def test_a_restart_continues_the_story_by_itself(gpu):
+    st, cid, log = gpu
+    sid = _planned_story(st, cid)
+    rec = st.stories.get(sid)
+    rec.update(status="rendering", render_stage="all")     # the server died mid-render
+    st.stories.save(rec)
+
+    st._recover()                                           # what a fresh engine does at start-up
+    paused = st.stories.get(sid)
+    assert paused["status"] == "paused" and paused["auto_resume"] is True
+    assert "continues by itself" in paused["message"]
+    assert st._resume == [sid]
+
+    async def go():
+        await st._auto_resume(poll_s=0)
+        await st.tasks[f"s:{sid}"]
+    asyncio.run(go())
+    done = st.stories.get(sid)
+    assert done["status"] == "done", done.get("error")
+    assert done["auto_resume"] is False and st._resume == []
+    assert list((st.media_dir / "stories").glob("*.mp4"))
+
+
+def test_a_story_the_user_paused_is_not_started_by_a_restart(gpu):
+    st, cid, log = gpu
+    sid = _planned_story(st, cid)
+    rec = st.stories.get(sid)
+    rec.update(status="paused", message="paused")          # the user pressed Pause
+    st.stories.save(rec)
+    st._recover()
+    assert st._resume == [] and st.stories.get(sid)["status"] == "paused"
+
+    # and one the user already continued by hand is not started twice
+    rec.update(status="rendering", render_stage="all")
+    st.stories.save(rec)
+    st._recover()
+    rec = st.stories.get(sid)
+    rec.update(auto_resume=False, status="paused")
+    st.stories.save(rec)
+    asyncio.run(st._auto_resume(poll_s=0))
+    assert f"s:{sid}" not in st.tasks and log.rendered == []
+
+
+def test_auto_resume_gives_up_cleanly_when_the_video_engine_stays_off(gpu):
+    st, cid, log = gpu
+    sid = _planned_story(st, cid)
+    rec = st.stories.get(sid)
+    rec.update(status="assembling", render_stage="all")
+    st.stories.save(rec)
+    st._recover()
+
+    async def down():
+        return False
+    st.setup.engine_up = down
+    asyncio.run(st._auto_resume(wait_s=0, poll_s=0))
+    s = st.stories.get(sid)
+    assert s["status"] == "paused" and s["auto_resume"] is False
+    assert "press Continue" in s["message"] and "video engine is not running" in s["message"]
+    assert st._resume == [] and log.rendered == []
+
+
 def test_pictures_first_stops_for_a_check_then_continues(gpu):
     st, cid, log = gpu
     s = _make(st, cid, stage="pictures")

@@ -90,6 +90,8 @@ GUESS_CLIP_S = {"full": {"fast": 150.0, "standard": 240.0, "high": 360.0},
 GUESS_PICTURE_S = 20.0        # one scene picture with SDXL
 REFRESH_SHARE = 0.6           # a face refresh costs about this much of a picture
 JOIN_S = 5.0                  # ffmpeg, per scene
+RESUME_WAIT_S = 3600.0        # after a restart, wait this long for the video engine to come back
+RESUME_POLL_S = 30.0          # and check this often
 _STEP_RE = re.compile(r"(\d+)/(\d+) \[")
 
 
@@ -150,6 +152,8 @@ class Studio:
         self.tasks: dict[str, asyncio.Task] = {}
         self.busy: str | None = None
         self._pause: set[str] = set()
+        self._resume: list[str] = []          # stories a restart stopped, continued by themselves
+        self._resume_task: asyncio.Task | None = None
         self._recover()
 
     # ── infrastructure ───────────────────────────────────────────────────
@@ -166,8 +170,65 @@ class Studio:
                 s.update(status="failed", error="planning was interrupted by a restart")
                 self.stories.save(s)
             elif s.get("status") in ("rendering", "assembling"):
-                s.update(status="paused", message="paused by a restart — press Continue")
+                # A restart (server reboot, crash, update) is not the user's
+                # choice: the story continues by itself once the video engine
+                # is back. Only a story the user paused stays paused.
+                s.update(status="paused", auto_resume=True,
+                         message="stopped by a restart — it continues by itself as soon as "
+                                 "the video engine is running again")
                 self.stories.save(s)
+                self._resume.append(s["id"])
+
+    # ── continue after a restart ─────────────────────────────────────────
+
+    def start_auto_resume(self) -> None:
+        """Called once at engine start-up, from inside the running event loop."""
+        if self._resume and self._resume_task is None:
+            self._resume_task = asyncio.create_task(self._auto_resume(), name="studio-auto-resume")
+
+    def stop_auto_resume(self) -> None:
+        if self._resume_task is not None and not self._resume_task.done():
+            self._resume_task.cancel()
+
+    async def _auto_resume(self, wait_s: float = RESUME_WAIT_S, poll_s: float = RESUME_POLL_S) -> None:
+        """
+        After a reboot ComfyUI takes a few minutes to come up (boot.sh and the
+        watchdog start it). Wait for it, then continue every story a restart
+        stopped, in order; they run one at a time behind the GPU lock. If the
+        engine is not back within wait_s, say so and leave Continue to the user.
+        """
+        deadline = time.monotonic() + wait_s
+        while self._resume:
+            try:
+                await self._require()
+            except RuntimeError as e:
+                if time.monotonic() >= deadline:
+                    for sid in self._resume:
+                        self._resume_note(sid, f"could not continue by itself ({e}) — press Continue")
+                    self._resume.clear()
+                    return
+                await asyncio.sleep(poll_s)
+                continue
+            sid = self._resume.pop(0)
+            try:
+                s = self.stories.get(sid)
+            except KeyError:
+                continue                                  # deleted in the meantime
+            if s.get("status") != "paused" or not s.get("auto_resume"):
+                continue                                  # the user already pressed Continue / Pause
+            try:
+                await self.render_story(sid, s.get("render_stage") or "all")
+                log.info("story %s continues after a restart", sid)
+            except (RuntimeError, ValueError) as e:
+                self._resume_note(sid, f"could not continue by itself ({e}) — press Continue")
+
+    def _resume_note(self, sid: str, message: str) -> None:
+        try:
+            s = self.stories.get(sid)
+        except KeyError:
+            return
+        s.update(auto_resume=False, message=message)
+        self.stories.save(s)
 
     @property
     def comfy(self):
@@ -756,7 +817,9 @@ class Studio:
             raise RuntimeError("Best quality is not installed yet — press Add Best quality on the "
                                "Story Studio page (or choose Fast HD for this story)")
         self._pause.discard(sid)
-        s.update(status="rendering", error=None, message="waiting for the GPU…")
+        # render_stage lets a restart continue the same kind of run
+        s.update(status="rendering", error=None, message="waiting for the GPU…",
+                 render_stage=stage, auto_resume=False)
         self.stories.save(s)
         self._spawn(f"s:{sid}", self._render_story(sid, stage), self._story_fail(sid, "failed"))
 

@@ -64,9 +64,18 @@ start_engine() {
   # redirected — nothing keeps the dashboard's setup pipe open. (The old
   # "( cd && nohup … & )" form left a shell holding that pipe, so the
   # dashboard sat at 96% forever.)
+  # Full GPU: --highvram keeps the video and picture models in VRAM between
+  # clips instead of moving them back to system RAM after every run, so a
+  # long story does not reload ~18 GB of weights for each scene. ComfyUI still
+  # frees VRAM by itself when the next model needs the room. Chat models are
+  # unloaded from VRAM before a video starts. Override with BOSS_COMFY_ARGS
+  # (for example BOSS_COMFY_ARGS="--normalvram") if a card runs out of memory.
+  local extra
+  load_env
+  read -r -a extra <<<"${BOSS_COMFY_ARGS:---highvram}"
   pushd "$CDIR" >/dev/null
   nohup "$CPY" "${CDIR}/main.py" --listen "$C_HOST" --port "$C_PORT" \
-      --disable-auto-launch --preview-method none \
+      --disable-auto-launch --preview-method none "${extra[@]}" \
       --output-directory "${VDIR}/output" --input-directory "${VDIR}/input" \
       </dev/null >> "$C_LOG" 2>&1 &
   echo $! > "$C_PID"
