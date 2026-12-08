@@ -36,6 +36,7 @@ from fastapi.responses import (
 from app import webauth
 from app.config import ConfigError, get_settings
 from app.engine import Engine
+from app.gpu_probe import _managed_pids
 from app.schemas import (
     ChatMode,
     CollectiveChatRequest,
@@ -804,6 +805,18 @@ async def _video_engine_up() -> bool | None:
     return await engine.video.engine_up()
 
 
+async def _video_cards_up() -> list[int] | None:
+    """More than one GPU: the cards whose video engine answers (None with one GPU)."""
+    if engine.video is None or not engine.video.installed or not engine.arbiter.multi:
+        return None
+    pool = dict(engine.comfy_pool)
+    if len(pool) < 2:
+        return None
+    checks = await asyncio.gather(*(c.reachable() for c in pool.values()),
+                                  return_exceptions=True)
+    return [k for k, r in zip(pool, checks) if isinstance(r, tuple) and r[0]]
+
+
 async def _background(light: bool = False) -> dict[str, Any]:
     working: list[dict[str, Any]] = []
 
@@ -870,8 +883,8 @@ async def _background(light: bool = False) -> dict[str, Any]:
         return {"working": working}
 
     # every check at once, so the page answers in the time of the slowest one
-    loaded, ollama_ok, video_up, procs = await asyncio.gather(
-        engine.client.loaded_models(), _ollama_up(), _video_engine_up(),
+    loaded, ollama_ok, video_up, cards_up, procs = await asyncio.gather(
+        engine.client.loaded_models(), _ollama_up(), _video_engine_up(), _video_cards_up(),
         asyncio.to_thread(_processes_running, "cloudflared", "watchdog.sh"))
     g = engine.arbiter.snapshot()
     in_use = {l.get("model") for l in (g.get("leases") or []) if l.get("model")}
@@ -889,22 +902,39 @@ async def _background(light: bool = False) -> dict[str, Any]:
         })
 
     state = {True: "on", False: "off", None: "unknown"}
+    video_about = "renders every video; Video Studio has its own on/off button"
+    if cards_up is not None:
+        # one engine per GPU: say which cards can take a video right now
+        n = len(engine.comfy_pool)
+        video_up = bool(cards_up)
+        names = ", ".join(map(str, cards_up))
+        video_about = (
+            f"one per GPU — all {n} running (GPU {names}): {n} videos render at the same time"
+            if len(cards_up) == n else
+            f"one per GPU — running on GPU {names} only; the watchdog starts the others "
+            "(their log: logs/comfyui_gpu<N>.log)" if cards_up else
+            f"one per GPU — none of the {n} is running")
     core = [
         {"name": "BOSS AI server", "state": "on", "about": "this dashboard and the API",
          "uptime_s": engine.monitor.uptime_s},
         {"name": "Ollama — chat models", "state": "on" if ollama_ok else "off",
-         "about": "runs every chat model"},
+         "about": "runs every chat model" + (
+             " — on the CPU right now, because every GPU is making a video"
+             if g.get("chat_on_cpu") else "")},
         {"name": "Video engine (ComfyUI)",
          "state": "not installed" if video_up is None else ("on" if video_up else "off"),
-         "about": "renders every video; Video Studio has its own on/off button"},
+         "about": video_about},
         {"name": "Public link (Cloudflare tunnel)",
          "state": state[procs["cloudflared"]], "about": "the link you open the dashboard with"},
         {"name": "Watchdog", "state": state[procs["watchdog.sh"]],
          "about": "starts BOSS AI again if it stops"},
     ]
-    others = [{"pid": p.get("pid"), "name": p.get("name"), "vram_mb": p.get("used_mb")}
+    ours = _managed_pids()        # the video engines BOSS AI itself runs
+    others = [{"pid": p.get("pid"), "name": p.get("name"), "vram_mb": p.get("used_mb"),
+               "gpu": p.get("gpu")}
               for p in (g.get("processes") or [])
-              if not p.get("is_own") and "ollama" not in (p.get("name") or "").lower()
+              if not p.get("is_own") and p.get("pid") not in ours
+              and "ollama" not in (p.get("name") or "").lower()
               and "comfy" not in (p.get("name") or "").lower()]
     return {
         "working": working,
@@ -912,9 +942,11 @@ async def _background(light: bool = False) -> dict[str, Any]:
         "core": core,
         "other_gpu_programs": others,
         "gpu": {k: g.get(k) for k in ("available", "name", "vram_used_mb", "vram_total_mb",
-                                       "utilization_pct", "temperature_c")},
+                                       "utilization_pct", "temperature_c", "cards",
+                                       "chat_on_cpu")},
         "leases": [{"model": l.get("model") or l.get("owner"), "type": l.get("lease_type"),
-                    "vram_mb": l.get("vram_mb")} for l in (g.get("leases") or [])],
+                    "vram_mb": l.get("vram_mb"), "gpus": l.get("gpus") or [],
+                    "on_cpu": bool(l.get("on_cpu"))} for l in (g.get("leases") or [])],
     }
 
 

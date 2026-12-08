@@ -339,6 +339,28 @@ stops two 15 GB models from being admitted into space that fits one.
 
 `bash status.sh` shows live leases. `GET /v1/gpu/leases` is the same data.
 
+### Two (or more) GPUs
+
+On a server with several cards (for example 2 × RTX 3090) every card runs its
+own hidden video engine — GPU 0 on port 8188, GPU 1 on 8189, and so on — so
+**two videos, or two Story Studio scenes, render at the same time**. One video
+is never split across cards: each job gets one whole card, and a third job
+waits for a card to come free.
+
+- **Chat never waits for a video.** While at least one card is free, chat runs
+  there on the GPU. While *every* card is making a video, chat answers on the
+  **CPU** (Ollama `num_gpu: 0`) — slower, but no video is stopped or pushed out
+  of memory. As soon as a card is free, chat is back on the GPU.
+- A video goes to a card without a chat model on it when it can; if it must use
+  one, answers already running there finish first (new chat goes elsewhere).
+- The GPU page and **Running now** show each card and what it is doing.
+- `BOSS_VIDEO_CARDS=1` in `.env` turns this off (one card, as before).
+- **System RAM:** each engine keeps its models in RAM as well. Two engines with
+  the 14B Wan models want roughly 20+ GB of RAM each, so on a server with less
+  than ~64 GB RAM prefer the 5B / LTX models for two videos at once, or set
+  `BOSS_VIDEO_CARDS=1`. If the second engine cannot start, GPU 0 keeps working
+  and the watchdog tries GPU 1 again every 10 minutes (`logs/comfyui_gpu1.log`).
+
 ---
 
 ## Degraded operation

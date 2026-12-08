@@ -42,23 +42,53 @@ not-yet-loaded case and the already-loaded case without double counting.
 
 Being wrong in the conservative direction costs latency. Being wrong in the
 other direction costs a crashed inference server.
+
+More than one GPU
+-----------------
+With two or more cards (and `BOSS_VIDEO_CARDS` not set to 1) every card runs
+its own video engine, so EXCLUSIVE no longer means "the whole GPU" but "one
+card": each video job is given a card nobody else is making a video on, and
+two jobs render side by side. Chat (SHARED) is never held up by a video:
+
+* while at least one card is free, chat runs there on the GPU as usual;
+* while EVERY card is making a video, chat is admitted at once but marked
+  `on_cpu` — the Ollama client then asks for `num_gpu: 0`, so the answer comes
+  slowly from the CPU instead of pushing a running video out of memory.
+
+A video job that is handed a card where a chat answer may still be running
+(Ollama holds memory there) first lets those answers finish; new chat goes
+elsewhere meanwhile, so it cannot be starved. With one GPU nothing here
+changes: EXCLUSIVE holds the card alone and chat waits, exactly as before.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import logging
+import os
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import AsyncIterator
+from typing import AsyncIterator, Iterable
 
 from app.config import GpuCfg
 from app.gpu_probe import GpuProbe, GpuReading
 from app.schemas import LeaseInfo, LeaseType
 
 log = logging.getLogger("boss.arbiter")
+
+# Inside a lease: True when that lease's work must run on the CPU (every card
+# is making a video). Outside any lease: None. The Ollama client reads this.
+_ON_CPU: contextvars.ContextVar[bool | None] = contextvars.ContextVar(
+    "boss_gpu_on_cpu", default=None
+)
+
+
+def lease_on_cpu() -> bool | None:
+    """Whether the lease the current task holds runs on the CPU (None: no lease)."""
+    return _ON_CPU.get()
 
 
 class GpuBusyError(RuntimeError):
@@ -84,6 +114,15 @@ class Lease:
     acquired_at: float = field(default_factory=time.monotonic)
     ttl_s: float = 600.0
     released: bool = False
+    # more than one GPU: the card(s) an EXCLUSIVE lease holds ...
+    devices: tuple[int, ...] = ()
+    # ... and a SHARED lease admitted while every card makes a video
+    cpu: bool = False
+
+    @property
+    def device(self) -> int | None:
+        """The card this lease holds (None: one-GPU server, or chat)."""
+        return self.devices[0] if self.devices else None
 
     @property
     def expires_at(self) -> float:
@@ -94,6 +133,15 @@ class Lease:
 
     def expires_in_s(self) -> float:
         return self.expires_at - time.monotonic()
+
+
+@dataclass
+class _Claim:
+    """A waiting video job's promise of card(s), on a server with more than one GPU."""
+
+    token: str
+    cards: tuple[int, ...] = ()
+    wait_for: set[str] = field(default_factory=set)   # chat leases that may be on them
 
 
 class GpuArbiter:
@@ -133,6 +181,13 @@ class GpuArbiter:
         self._reading_at = 0.0
         self._reading_max_age_s = 0.20
 
+        # more than one GPU (set in start()): how many cards make videos, which
+        # card each waiting video job has been promised, and per-card readings
+        self.cards = 1
+        self._reserved: dict[int, str] = {}
+        self._card_readings: dict[int, GpuReading] = {}
+        self._card_readings_at = 0.0
+
         self._stats = {
             "granted_shared": 0,
             "granted_exclusive": 0,
@@ -155,6 +210,12 @@ class GpuArbiter:
                 )
         else:
             log.info("GPU arbiter disabled by config (gpu.enabled=false)")
+        self.cards = self._count_cards()
+        if self.multi:
+            log.info(
+                "%d GPUs: one video job per card at a time, side by side; chat runs on a "
+                "free card, or on the CPU while every card is making a video", self.cards,
+            )
         self._stopping = False
         self._reaper_task = asyncio.create_task(self._reaper(), name="gpu-lease-reaper")
 
@@ -189,6 +250,187 @@ class GpuArbiter:
 
     def invalidate_reading(self) -> None:
         self._reading = None
+        self._card_readings = {}
+
+    # -- more than one GPU -------------------------------------------------
+
+    def _count_cards(self) -> int:
+        """Cards that make videos: every GPU NVML sees, at most BOSS_VIDEO_CARDS."""
+        if not self.cfg.enabled or not self.probe.available:
+            return 1
+        counter = getattr(self.probe, "device_count", None)
+        try:
+            n = int(counter()) if callable(counter) else 1
+        except Exception:  # noqa: BLE001
+            n = 1
+        cap = (os.environ.get("BOSS_VIDEO_CARDS") or "").strip()
+        if cap.isdigit() and int(cap) > 0:
+            n = min(n, int(cap))
+        return max(1, n)
+
+    @property
+    def multi(self) -> bool:
+        """More than one card makes videos (one job per card, chat never waits)."""
+        return self.cards > 1 and self.cfg.enabled
+
+    def card_reading(self, k: int) -> GpuReading:
+        """One card's reading, cached as briefly as the main one."""
+        now = time.monotonic()
+        if now - self._card_readings_at >= self._reading_max_age_s:
+            self._card_readings = {}
+            self._card_readings_at = now
+        r = self._card_readings.get(k)
+        if r is None:
+            reader = getattr(self.probe, "read_device", None)
+            if reader is not None:
+                r = reader(k, with_processes=True)
+            elif k == 0:
+                r = self.probe.read(with_processes=True)
+            else:
+                r = GpuReading(available=False, index=k, error="this probe reads one GPU only")
+            self._card_readings[k] = r
+        return r
+
+    def _active(self) -> list[Lease]:
+        return [l for l in self._leases.values() if not l.released]
+
+    def busy_cards(self) -> set[int]:
+        """Cards a video job holds or has been promised."""
+        busy = {d for l in self._active() if l.lease_type == LeaseType.EXCLUSIVE
+                for d in l.devices}
+        return busy | set(self._reserved)
+
+    def free_cards(self) -> list[int]:
+        busy = self.busy_cards()
+        return [k for k in range(self.cards) if k not in busy]
+
+    def all_cards_busy(self) -> bool:
+        """Every card is making a video, so chat has to use the CPU."""
+        return self.multi and not self.free_cards()
+
+    def chat_on_cpu_now(self) -> bool:
+        """
+        For the Ollama client: run this call on the CPU? Inside a lease the
+        lease decides (so a call never lands on a card a video was promised
+        after the lease was granted); outside one, the cards' state right now.
+        """
+        v = _ON_CPU.get()
+        if v is not None:
+            return v
+        return self.all_cards_busy()
+
+    def ollama_on_card(self, k: int) -> int | None:
+        """MB of chat models on card k (None: cannot tell)."""
+        r = self.card_reading(k)
+        if not r.available:
+            return None
+        return r.ollama_vram_mb()
+
+    def used_mb(self, device: int | None = None) -> int | None:
+        """Real VRAM in use now: one card, or every card added up."""
+        self.invalidate_reading()
+        if self.multi:
+            ks = [device] if device is not None else list(range(self.cards))
+            rs = [self.card_reading(k) for k in ks]
+            if not all(r.available for r in rs):
+                return None
+            return sum(r.vram_used_mb for r in rs)
+        r = self._reading_now()
+        return r.vram_used_mb if r is not None and r.available else None
+
+    def _card_blocked(self, k: int) -> str | None:
+        """Why a video job must not start on card k right now (None: it may)."""
+        r = self.card_reading(k)
+        if not r.available:
+            return f"cannot read GPU {k} ({r.error})"
+        foreign = r.foreign_vram_mb()
+        if foreign > self.cfg.foreign_process_block_mb:
+            return (f"another process holds {foreign} MB of VRAM on GPU {k} (likely your "
+                    "existing video/image system, which has priority) — waiting for it to finish")
+        return None
+
+    def _claim_cards(self, claim: "_Claim", devices: list[int] | None,
+                     whole: bool) -> tuple[bool, str]:
+        """
+        EXCLUSIVE admission with more than one card. Caller holds self._cond.
+
+        First a free card is promised to this job (so other jobs pick another
+        one, and new chat stops going there); then the chat answers that may be
+        running on it are allowed to finish. Only those: chat that starts later
+        runs on another card or the CPU, so this job cannot be starved.
+        """
+        if not claim.cards:
+            allowed = [k for k in (range(self.cards) if devices is None else devices)
+                       if 0 <= k < self.cards]
+            if not allowed:
+                return False, "no video engine is running on any GPU"
+            busy = self.busy_cards()
+            if whole:
+                if any(k in busy for k in allowed):
+                    return False, "waiting for every GPU to be free"
+                options = [tuple(allowed)]
+            else:
+                free = [k for k in allowed if k not in busy]
+                if not free:
+                    return False, (f"every GPU is making a video ({len(allowed)} busy) — "
+                                   "waiting for one to finish")
+                # a card without chat models first (nothing to unload); then the
+                # lowest number, so one user's videos keep reusing a warm engine
+                free.sort(key=lambda k: (1 if (self.ollama_on_card(k) or 0) > 0 else 0, k))
+                options = [(k,) for k in free]
+            why = ""
+            for cards in options:
+                why = next((w for w in (self._card_blocked(k) for k in cards) if w), "")
+                if why:
+                    continue
+                claim.cards = cards
+                for k in cards:
+                    self._reserved[k] = claim.token
+                if any(self.ollama_on_card(k) != 0 for k in cards):
+                    claim.wait_for = {l.lease_id for l in self._active()
+                                      if l.lease_type == LeaseType.SHARED and not l.cpu}
+                break
+            else:
+                return False, why
+        claim.wait_for &= {l.lease_id for l in self._active()}
+        if claim.wait_for:
+            gpus = ", ".join(str(k) for k in claim.cards)
+            return False, (f"letting {len(claim.wait_for)} chat answer(s) on GPU {gpus} "
+                           "finish first")
+        return True, ""
+
+    def _admit_shared_multi(self, vram_mb: int) -> tuple[bool, str, bool]:
+        """
+        SHARED admission with more than one card: (ok, reason, on_cpu).
+        Never waits for a video: with every card busy the answer goes to the CPU.
+        """
+        limit = self.effective_concurrency()
+        if self._shared_count() >= limit:
+            extra = " (reduced: OOM cooldown)" if self.in_oom_cooldown else ""
+            return False, f"concurrency limit ({limit}) reached{extra}", False
+        free = self.free_cards()
+        if not free:
+            return True, "", True
+        # Ollama loads a model onto the card with the most free memory
+        best: GpuReading | None = None
+        for k in free:
+            r = self.card_reading(k)
+            if r.available and (best is None or r.vram_free_mb > best.vram_free_mb):
+                best = r
+        if best is None or best.vram_total_mb <= 0:
+            return True, "", False                      # unreadable: concurrency only
+        committed = sum(l.vram_mb for l in self._active()
+                        if l.lease_type == LeaseType.SHARED and not l.cpu)
+        foreign = best.foreign_vram_mb()
+        effective_used = max(best.vram_used_mb, committed + foreign)
+        if effective_used + vram_mb + self.cfg.reserve_mb > best.vram_total_mb:
+            return False, (
+                f"VRAM budget: need {vram_mb} MB on GPU {best.index}, effective used "
+                f"{effective_used} MB (actual {best.vram_used_mb}, committed {committed}, "
+                f"foreign {foreign}), reserve {self.cfg.reserve_mb} MB, total "
+                f"{best.vram_total_mb} MB"
+            ), False
+        return True, "", False
 
     def _committed_mb(self) -> int:
         return sum(l.vram_mb for l in self._leases.values() if not l.released)
@@ -226,6 +468,8 @@ class GpuArbiter:
                 acquired_at=time.time() - l.held_for_s(),
                 held_for_s=round(l.held_for_s(), 2),
                 expires_in_s=round(l.expires_in_s(), 2),
+                gpus=list(l.devices),
+                on_cpu=l.cpu,
             )
             for l in self._leases.values()
             if not l.released
@@ -275,6 +519,9 @@ class GpuArbiter:
             return True, ""
 
         # ---- SHARED ----
+        if self.multi:
+            ok, reason, _cpu = self._admit_shared_multi(vram_mb)
+            return ok, reason
         if self._has_exclusive():
             return False, "an exclusive job (image/video/training) holds the GPU"
         if self._exclusive_waiting > 0:
@@ -316,12 +563,18 @@ class GpuArbiter:
         owner: str = "unknown",
         model: str | None = None,
         timeout_s: float | None = None,
+        devices: Iterable[int] | None = None,
+        whole: bool = False,
     ) -> Lease:
         """
         Wait for and return a lease. Raises GpuBusyError on timeout.
 
         Prefer `lease()` (the async context manager) so a lease can never be
         leaked by an early return or an exception.
+
+        More than one GPU only (ignored with one): `devices` limits which cards
+        an EXCLUSIVE lease may get (those whose video engine is running);
+        `whole=True` takes every card at once (measuring a chat model).
         """
         vram_mb = max(0, int(vram_mb))
         timeout = timeout_s if timeout_s is not None else self.cfg.admission_timeout_s
@@ -330,6 +583,8 @@ class GpuArbiter:
         last_reason = "unknown"
 
         is_exclusive = lease_type == LeaseType.EXCLUSIVE
+        allowed = None if devices is None else [int(d) for d in devices]
+        claim = _Claim(token=uuid.uuid4().hex[:12])
 
         async with self._cond:
             self._queue_depth += 1
@@ -338,17 +593,28 @@ class GpuArbiter:
             try:
                 while True:
                     self.invalidate_reading()
-                    ok, reason = self._can_admit(vram_mb, lease_type)
+                    cpu = False
+                    if self.multi and is_exclusive:
+                        ok, reason = self._claim_cards(claim, allowed, whole)
+                    elif self.multi:
+                        ok, reason, cpu = self._admit_shared_multi(vram_mb)
+                    else:
+                        ok, reason = self._can_admit(vram_mb, lease_type)
                     if ok:
                         lease = Lease(
-                            lease_id=uuid.uuid4().hex[:12],
+                            lease_id=claim.token,
                             lease_type=lease_type,
-                            vram_mb=vram_mb,
+                            vram_mb=0 if cpu else vram_mb,
                             owner=owner,
                             model=model,
                             ttl_s=self.cfg.lease_ttl_s,
+                            devices=claim.cards,
+                            cpu=cpu,
                         )
                         self._leases[lease.lease_id] = lease
+                        for k in claim.cards:
+                            self._reserved.pop(k, None)
+                        claim.cards = ()
                         waited_ms = int((time.monotonic() - t0) * 1000)
                         self._stats["total_wait_ms"] += waited_ms
                         self._stats[
@@ -356,7 +622,7 @@ class GpuArbiter:
                         ] += 1
                         log.info(
                             "lease %s granted type=%s model=%s vram=%dMB owner=%s waited=%dms "
-                            "active=%d%s",
+                            "active=%d%s%s",
                             lease.lease_id,
                             lease_type.value,
                             model,
@@ -365,6 +631,8 @@ class GpuArbiter:
                             waited_ms,
                             len([l for l in self._leases.values() if not l.released]),
                             " DEGRADED(no-vram-check)" if self.degraded else "",
+                            (f" gpu={','.join(map(str, lease.devices))}" if lease.devices
+                             else " ON-CPU(every card is making a video)" if cpu else ""),
                         )
                         return lease
 
@@ -395,6 +663,10 @@ class GpuArbiter:
                         await asyncio.wait_for(self._cond.wait(), timeout=wait_for)
             finally:
                 self._queue_depth -= 1
+                # a job that timed out or was cancelled gives its promised card back
+                for k in claim.cards:
+                    if self._reserved.get(k) == claim.token:
+                        del self._reserved[k]
                 if is_exclusive:
                     self._exclusive_waiting -= 1
                     self._cond.notify_all()
@@ -405,7 +677,12 @@ class GpuArbiter:
         must not run under self._cond); the admission loop sees the freed
         memory on its next poll. At most one at a time.
         """
-        if self.reclaim is None or self._has_exclusive():
+        if self.reclaim is None:
+            return
+        if self.multi:
+            if not self.free_cards():
+                return                   # every card is really making a video
+        elif self._has_exclusive():
             return                       # a video/image job is really using the GPU
         if self._reclaim_task is not None and not self._reclaim_task.done():
             return
@@ -442,6 +719,8 @@ class GpuArbiter:
         owner: str = "unknown",
         model: str | None = None,
         timeout_s: float | None = None,
+        devices: Iterable[int] | None = None,
+        whole: bool = False,
     ) -> AsyncIterator[Lease]:
         """
         The only way GPU work should be done:
@@ -450,6 +729,8 @@ class GpuArbiter:
                 ...call Ollama...
 
         The lease is released even if the body raises or the task is cancelled.
+        While it is held, `lease_on_cpu()` tells the Ollama client whether this
+        work runs on the CPU (more than one GPU, every card making a video).
         """
         acquired = await self.acquire(
             vram_mb=vram_mb,
@@ -457,10 +738,17 @@ class GpuArbiter:
             owner=owner,
             model=model,
             timeout_s=timeout_s,
+            devices=devices,
+            whole=whole,
         )
+        token = _ON_CPU.set(acquired.cpu)
         try:
             yield acquired
         finally:
+            try:
+                _ON_CPU.reset(token)
+            except ValueError:            # closed from another context (a dropped stream)
+                pass
             await self.release(acquired)
 
     # -- failure handling --------------------------------------------------
@@ -563,4 +851,55 @@ class GpuArbiter:
                 "processes": reading.processes,
             }
         )
+        if self.multi:
+            self._add_cards(base)
         return base
+
+    def _add_cards(self, base: dict) -> None:
+        """More than one GPU: each card on its own, and the totals of all of them."""
+        holders: dict[int, Lease] = {}
+        for l in self._active():
+            if l.lease_type == LeaseType.EXCLUSIVE:
+                for d in l.devices:
+                    holders[d] = l
+        cards, readable = [], []
+        for k in range(self.cards):
+            r = self.card_reading(k)
+            h = holders.get(k)
+            state = "video" if h else ("starting a video" if k in self._reserved else "free")
+            card = {"index": k, "available": r.available, "state": state,
+                    "job": h.model if h else None, "owner": h.owner if h else None}
+            if r.available:
+                readable.append(r)
+                card.update({
+                    "name": r.name, "vram_total_mb": r.vram_total_mb,
+                    "vram_used_mb": r.vram_used_mb, "vram_free_mb": r.vram_free_mb,
+                    "utilization_pct": r.utilization_pct, "temperature_c": r.temperature_c,
+                    "power_w": r.power_w, "chat_mb": r.ollama_vram_mb(),
+                })
+            else:
+                card["error"] = r.error
+            cards.append(card)
+        base["cards"] = cards
+        base["chat_on_cpu"] = self.all_cards_busy()
+        if not readable:
+            return
+        names = [r.name or "GPU" for r in readable]
+        utils = [r.utilization_pct for r in readable if r.utilization_pct is not None]
+        temps = [r.temperature_c for r in readable if r.temperature_c is not None]
+        power = [r.power_w for r in readable if r.power_w is not None]
+        limits = [r.power_limit_w for r in readable if r.power_limit_w is not None]
+        base.update({
+            "name": (f"{len(readable)} × {names[0]}" if len(set(names)) == 1
+                     else " + ".join(names)),
+            "vram_total_mb": sum(r.vram_total_mb for r in readable),
+            "vram_used_mb": sum(r.vram_used_mb for r in readable),
+            "vram_free_mb": sum(r.vram_free_mb for r in readable),
+            "utilization_pct": round(sum(utils) / len(utils)) if utils else None,
+            "temperature_c": max(temps) if temps else None,
+            "power_w": round(sum(power), 1) if power else None,
+            "power_limit_w": round(sum(limits), 1) if limits else None,
+            "processes_supported": all(r.processes_supported for r in readable),
+            "foreign_vram_mb": sum(r.foreign_vram_mb() for r in readable),
+            "processes": [{**p, "gpu": r.index} for r in readable for p in r.processes],
+        })

@@ -58,14 +58,34 @@ class _ComfyAdapterBase:
         output_dir: Path,
         measurements: dict[str, int] | None = None,
         before_run=None,
+        cards=None,
     ) -> None:
         self.comfy = comfy
         self.arbiter = arbiter
         self.output_dir = Path(output_dir)
         self.measurements = measurements if measurements is not None else {}
         # async callable run once the exclusive lease is held, before ComfyUI
-        # starts (the engine uses it to unload chat models from VRAM)
+        # starts (the engine uses it to unload chat models from VRAM); it is
+        # given the card(s) the job holds
         self.before_run = before_run
+        # more than one GPU: the engine, which knows each card's video engine
+        # (video_cards_ready() and comfy_for(card)); None renders on self.comfy
+        self.cards = cards
+
+    async def _ready_cards(self) -> list[int] | None:
+        if self.cards is None:
+            return None
+        try:
+            return await self.cards.video_cards_ready()
+        except Exception as e:  # noqa: BLE001 — fall back to the first card
+            log.warning("could not check which GPUs have a video engine: %s", e)
+            return None
+
+    def _engine_for(self, lease) -> ComfyUIClient:
+        device = getattr(lease, "device", None)
+        if self.cards is None or device is None:
+            return self.comfy
+        return self.cards.comfy_for(device) or self.comfy
 
     # -- probe -------------------------------------------------------------
 
@@ -185,6 +205,7 @@ class _ComfyAdapterBase:
             job.set_progress(0.02, f"waiting for exclusive GPU access ({wf_name})")
 
         peak: int | None = None
+        cards = await self._ready_cards()
         try:
             async with self.arbiter.lease(
                 vram_mb=vram,
@@ -192,27 +213,31 @@ class _ComfyAdapterBase:
                 owner=f"multimodal.{self.capability.value}",
                 model=f"comfyui:{wf_name}",
                 timeout_s=float(request.get("admission_timeout_s") or 600.0),
-            ):
+                **({"devices": cards} if cards is not None else {}),
+            ) as lease:
+                comfy = self._engine_for(lease)
+                devices = tuple(getattr(lease, "devices", ()) or ())
                 if self.before_run is not None:
                     try:
-                        await self.before_run()
+                        await (self.before_run(devices) if devices else self.before_run())
                     except Exception as e:  # noqa: BLE001 — best effort
                         log.warning("before_run hook failed: %s", e)
                 if job is not None:
-                    job.set_progress(0.05, "queued in ComfyUI")
+                    job.set_progress(0.05, "queued in ComfyUI"
+                                     + (f" on GPU {devices[0]}" if devices else ""))
 
-                sampler = _PeakSampler(self.arbiter)
+                sampler = _PeakSampler(self.arbiter, device=devices[0] if devices else None)
                 async with sampler:
-                    prompt_id = await self.comfy.queue(filled)
+                    prompt_id = await comfy.queue(filled)
                     try:
-                        entry = await self.comfy.wait(prompt_id, timeout_s=timeout, job=job)
+                        entry = await comfy.wait(prompt_id, timeout_s=timeout, job=job)
                     except asyncio.CancelledError:
                         # a cancelled job must not leave ComfyUI rendering
-                        await self.comfy.interrupt()
+                        await comfy.interrupt()
                         raise
                 peak = sampler.peak
 
-                items = self.comfy.collect_outputs(entry)
+                items = comfy.collect_outputs(entry)
                 if not items:
                     return MediaResult(
                         ok=False, capability=self.capability, runtime=self.runtime,
@@ -227,7 +252,7 @@ class _ComfyAdapterBase:
                 if job is not None:
                     job.set_progress(0.96, "downloading output")
                 dest = self.output_dir / time.strftime("%Y-%m-%d")
-                files = [str(await self.comfy.download(i, dest)) for i in items]
+                files = [str(await comfy.download(i, dest)) for i in items]
 
         except CapabilityUnavailable:
             raise
@@ -272,20 +297,29 @@ class _ComfyAdapterBase:
 class _PeakSampler:
     """Samples real VRAM during a generation. None, never zero, when unreadable."""
 
-    def __init__(self, arbiter, interval_s: float = 1.0) -> None:
+    def __init__(self, arbiter, interval_s: float = 1.0, device: int | None = None) -> None:
         self.arbiter = arbiter
         self.interval = interval_s
+        # more than one GPU: only the card this job renders on counts
+        self.device = device
         self.peak: int | None = None
         self._task: asyncio.Task | None = None
         self._stop = False
 
+    def _used_now(self) -> int | None:
+        if self.device is not None and hasattr(self.arbiter, "used_mb"):
+            return self.arbiter.used_mb(self.device)
+        self.arbiter.invalidate_reading()
+        snap = self.arbiter.snapshot()
+        if snap.get("available") and snap.get("vram_used_mb") is not None:
+            return int(snap["vram_used_mb"])
+        return None
+
     async def _loop(self) -> None:
         while not self._stop:
             try:
-                self.arbiter.invalidate_reading()
-                snap = self.arbiter.snapshot()
-                if snap.get("available") and snap.get("vram_used_mb") is not None:
-                    u = int(snap["vram_used_mb"])
+                u = self._used_now()
+                if u is not None:
                     self.peak = u if self.peak is None else max(self.peak, u)
             except Exception:
                 pass

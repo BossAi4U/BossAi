@@ -13,6 +13,11 @@
 #    start   start the engine      stop   stop it (the watchdog leaves it off)
 #    status  installed? running?
 #
+#  More than one GPU: one engine per card, so two videos render at the same
+#  time. GPU 0 keeps port 8188 and the usual files; GPU N listens on 8188+N
+#  with its own pid, log, output and temp folders (models are shared). Set
+#  BOSS_VIDEO_CARDS=1 in .env to use only the first card, as before.
+#
 #  Lines starting with "@@ <percent> <text>" are progress for the dashboard.
 . "$(dirname "${BASH_SOURCE[0]}")/_common.sh"
 
@@ -37,8 +42,32 @@ FILES=(
 )
 
 progress() { printf '@@ %s %s\n' "$1" "$2"; }
-comfy_up() { curl -fsS --max-time 3 "http://${C_HOST}:${C_PORT}/system_stats" >/dev/null 2>&1; }
 gb() { awk -v b="$1" 'BEGIN{printf "%.1f", b/1073741824}'; }
+
+# -- one engine per GPU --------------------------------------------------------
+# how many cards get an engine: every GPU nvidia-smi lists, at most BOSS_VIDEO_CARDS
+gpu_count() {
+  local n
+  n="$(nvidia-smi -L 2>/dev/null | grep -c '^GPU ' || true)"
+  [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -gt 0 ] || n=1
+  if [[ "${BOSS_VIDEO_CARDS:-}" =~ ^[0-9]+$ ]] && [ "${BOSS_VIDEO_CARDS}" -gt 0 ] \
+     && [ "${BOSS_VIDEO_CARDS}" -lt "$n" ]; then
+    n="${BOSS_VIDEO_CARDS}"
+  fi
+  printf '%s' "$n"
+}
+card_port() { printf '%s' "$((C_PORT + $1))"; }
+card_pid()  { if [ "$1" -eq 0 ]; then printf '%s' "$C_PID"; else printf '%s' "${HERE}/data/comfyui_gpu$1.pid"; fi; }
+card_log()  { if [ "$1" -eq 0 ]; then printf '%s' "$C_LOG"; else printf '%s' "${LOG_DIR}/comfyui_gpu$1.log"; fi; }
+card_fail() { printf '%s' "${HERE}/data/comfyui_gpu$1.lastfail"; }
+card_tag()  { [ "${CARDS:-1}" -gt 1 ] && printf ' (GPU %s)' "$1" || true; }
+comfy_up()  { curl -fsS --max-time 3 "http://${C_HOST}:$(card_port "${1:-0}")/system_stats" >/dev/null 2>&1; }
+# a card other than the first whose engine failed in the last 10 minutes is
+# left alone by the watchdog (it still makes videos on the cards that work)
+recently_failed() {
+  local f; f="$(card_fail "$1")"
+  [ "$1" -gt 0 ] && [ -f "$f" ] && [ $(( $(date +%s) - $(stat -c %Y "$f" 2>/dev/null || echo 0) )) -lt 600 ]
+}
 
 remote_size() {
   # Content-Length of the final hop (Hugging Face redirects to a CDN)
@@ -49,16 +78,11 @@ remote_size() {
   return 0
 }
 
-start_engine() {
-  rm -f "$STOPPED"
-  if pid="$(pid_alive "$C_PID" "$C_PAT")"; then ok "video engine already running (pid ${pid})"; return 0; fi
-  # one started by an older version (its command line did not match) is
-  # still a working engine: use it instead of starting a second copy that
-  # cannot get the port
-  if comfy_up; then ok "video engine already answering on ${C_HOST}:${C_PORT}"; return 0; fi
-  [ -x "$CPY" ] && [ -f "${CDIR}/main.py" ] || die "the video engine is not installed — use Setup video in the dashboard (or: bash video.sh setup)"
-  mkdir -p "${VDIR}/output" "${VDIR}/input"
-  info "starting the video engine (ComfyUI, hidden on ${C_HOST}:${C_PORT})…"
+# start the engine for card $1 in the background (does not wait for it)
+launch_card() {
+  local i="$1" port pidf logf extra vram def="--highvram" place=()
+  port="$(card_port "$i")"; pidf="$(card_pid "$i")"; logf="$(card_log "$i")"
+  info "starting the video engine$(card_tag "$i") (ComfyUI, hidden on ${C_HOST}:${port})…"
   # A plain backgrounded command: $! is ComfyUI itself, its command line holds
   # the full path (so pid_alive finds it), and stdin/stdout/stderr are all
   # redirected — nothing keeps the dashboard's setup pipe open. (The old
@@ -73,38 +97,121 @@ start_engine() {
   # Below 32 GB the default is ComfyUI's own mode instead: a model bigger than
   # what is free (LTX-2.5 is 21.5 GB) can then be split between VRAM and RAM
   # rather than failing with out-of-memory. It still uses all the VRAM it can.
-  local extra vram def="--highvram"
-  load_env
-  vram="$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -dc '0-9' || true)"
+  if [ "$CARDS" -gt 1 ]; then
+    vram="$(nvidia-smi -i "$i" --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -dc '0-9' || true)"
+  else
+    vram="$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -dc '0-9' || true)"
+  fi
   if [ -n "$vram" ] && [ "$vram" -lt 30000 ]; then def=""; fi
   read -r -a extra <<<"${BOSS_COMFY_ARGS:-$def}"
+  # where this card's engine works: GPU 0 exactly as with one card; any other
+  # card gets its own output and temp folders (ComfyUI numbers its files by
+  # looking at the folder and empties its temp folder when it starts, so two
+  # engines must not share them) and its own settings folder and database
+  place=(--output-directory "${VDIR}/output")
+  if [ "$CARDS" -gt 1 ]; then
+    place=(--cuda-device "$i" "${place[@]}")
+    if [ "$i" -gt 0 ]; then
+      mkdir -p "${VDIR}/output_gpu${i}" "${VDIR}/temp_gpu${i}" "${VDIR}/user_gpu${i}"
+      place=(--cuda-device "$i" --output-directory "${VDIR}/output_gpu${i}"
+             --temp-directory "${VDIR}/temp_gpu${i}")
+      if grep -q -- '--user-directory' "${CDIR}/comfy/cli_args.py" 2>/dev/null; then
+        place+=(--user-directory "${VDIR}/user_gpu${i}")
+      fi
+      if grep -q -- '--database-url' "${CDIR}/comfy/cli_args.py" 2>/dev/null; then
+        place+=(--database-url "sqlite:///${VDIR}/user_gpu${i}/comfyui.db")
+      fi
+    fi
+  fi
   pushd "$CDIR" >/dev/null
-  nohup "$CPY" "${CDIR}/main.py" --listen "$C_HOST" --port "$C_PORT" \
+  nohup "$CPY" "${CDIR}/main.py" --listen "$C_HOST" --port "$port" \
       --disable-auto-launch --preview-method none "${extra[@]}" \
-      --output-directory "${VDIR}/output" --input-directory "${VDIR}/input" \
-      </dev/null >> "$C_LOG" 2>&1 &
-  echo $! > "$C_PID"
+      "${place[@]}" --input-directory "${VDIR}/input" \
+      </dev/null >> "$logf" 2>&1 &
+  echo $! > "$pidf"
   popd >/dev/null
+}
+
+# wait until card $1's engine answers; non-zero (with the log tail) if it does not
+wait_card() {
+  local i="$1" pidf logf
+  pidf="$(card_pid "$i")"; logf="$(card_log "$i")"
   for _ in $(seq 1 300); do
-    comfy_up && { ok "video engine running (pid $(cat "$C_PID"))"; return 0; }
-    pid_alive "$C_PID" "$C_PAT" >/dev/null || { tail -25 "$C_LOG" | sed 's/^/    /'; die "the video engine exited while starting — see logs/comfyui.log"; }
+    comfy_up "$i" && { ok "video engine$(card_tag "$i") running (pid $(cat "$pidf"))"; return 0; }
+    pid_alive "$pidf" "$C_PAT" >/dev/null || {
+      tail -25 "$logf" | sed 's/^/    /'
+      bad "the video engine$(card_tag "$i") exited while starting — see logs/$(basename "$logf")"
+      return 1; }
     sleep 1
   done
-  tail -25 "$C_LOG" | sed 's/^/    /'
-  die "the video engine did not answer within 300 s — see logs/comfyui.log"
+  tail -25 "$logf" | sed 's/^/    /'
+  bad "the video engine$(card_tag "$i") did not answer within 300 s — see logs/$(basename "$logf")"
+  return 1
+}
+
+# start: every card's engine. ensure: the same, but skips a card (other than
+# the first) that failed in the last 10 minutes — the watchdog uses that one.
+start_engine() {
+  local mode="${1:-start}" i pid started=() rc=0
+  rm -f "$STOPPED"
+  load_env
+  CARDS="$(gpu_count)"
+  [ "$mode" = "start" ] && rm -f "${HERE}"/data/comfyui_gpu*.lastfail
+  for i in $(seq 0 $((CARDS - 1))); do
+    if pid="$(pid_alive "$(card_pid "$i")" "$C_PAT")"; then
+      ok "video engine$(card_tag "$i") already running (pid ${pid})"; continue
+    fi
+    # one started by an older version (its command line did not match) is
+    # still a working engine: use it instead of starting a second copy that
+    # cannot get the port
+    if comfy_up "$i"; then ok "video engine$(card_tag "$i") already answering on ${C_HOST}:$(card_port "$i")"; continue; fi
+    if [ "$mode" = "ensure" ] && recently_failed "$i"; then continue; fi
+    [ -x "$CPY" ] && [ -f "${CDIR}/main.py" ] || die "the video engine is not installed — use Setup video in the dashboard (or: bash video.sh setup)"
+    mkdir -p "${VDIR}/output" "${VDIR}/input"
+    launch_card "$i"
+    started+=("$i")
+  done
+  for i in "${started[@]+"${started[@]}"}"; do
+    if wait_card "$i"; then
+      rm -f "$(card_fail "$i")"
+    elif [ "$i" -eq 0 ]; then
+      rc=1
+    else
+      # the other cards keep working; this one is tried again in 10 minutes
+      touch "$(card_fail "$i")"
+      warn "GPU ${i} makes no videos until its engine starts (often too little RAM for two engines — see logs/$(basename "$(card_log "$i")"))"
+    fi
+  done
+  [ "$rc" -eq 0 ] || die "the video engine did not start — see logs/comfyui.log"
+}
+
+# every card's engine is running (or, for a later card, failed a moment ago)
+engines_alive() {
+  local i
+  load_env
+  CARDS="$(gpu_count)"
+  for i in $(seq 0 $((CARDS - 1))); do
+    pid_alive "$(card_pid "$i")" "$C_PAT" >/dev/null && continue
+    recently_failed "$i" && continue
+    return 1
+  done
+  return 0
 }
 
 stop_engine() {
   touch "$STOPPED"
-  if pid="$(pid_alive "$C_PID" "$C_PAT")"; then
-    kill "$pid" 2>/dev/null || true
-    for _ in $(seq 1 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
-    kill -9 "$pid" 2>/dev/null || true
-    ok "video engine stopped"
-  else
-    info "video engine was not running"
-  fi
-  rm -f "$C_PID"
+  local f pid any=0
+  for f in "$C_PID" "${HERE}"/data/comfyui_gpu*.pid; do
+    [ -f "$f" ] || continue
+    if pid="$(pid_alive "$f" "$C_PAT")"; then
+      kill "$pid" 2>/dev/null || true
+      for _ in $(seq 1 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
+      kill -9 "$pid" 2>/dev/null || true
+      any=1
+    fi
+    rm -f "$f"
+  done
+  if [ "$any" -eq 1 ]; then ok "video engine stopped"; else info "video engine was not running"; fi
 }
 
 setup() {
@@ -215,11 +322,18 @@ setup() {
 
 case "${1:-status}" in
   setup)  brand; setup ;;
-  start)  brand; start_engine ;;
+  start)  brand; start_engine start ;;
+  ensure) brand; start_engine ensure ;;      # the watchdog's start
+  alive)  engines_alive ;;                    # exit code only, for the watchdog
   stop)   brand; stop_engine ;;
   status)
     brand
     [ -f "$READY" ] && ok "installed" || warn "not installed — use Setup video in the dashboard"
-    if pid="$(pid_alive "$C_PID" "$C_PAT")"; then ok "running (pid ${pid})"; else info "not running"; fi ;;
+    load_env
+    CARDS="$(gpu_count)"
+    for i in $(seq 0 $((CARDS - 1))); do
+      if pid="$(pid_alive "$(card_pid "$i")" "$C_PAT")"; then ok "running$(card_tag "$i") (pid ${pid}, port $(card_port "$i"))"
+      else info "not running$(card_tag "$i")"; fi
+    done ;;
   *) die "usage: bash video.sh [setup|start|stop|status]" ;;
 esac

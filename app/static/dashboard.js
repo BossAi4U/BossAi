@@ -127,6 +127,35 @@ function sparkline(values, { color = 'var(--accent)', max = null, h = 36 } = {})
 }
 function led(state) { return el('span', { class: `led ${state}` }); }
 function tag(text, kind = '') { return el('span', { class: `tag ${kind}`, text }); }
+// More than one GPU: what each card is doing (null with one card)
+function gpuCards(g) {
+  const cards = (g && g.cards) || [];
+  if (cards.length < 2) return null;
+  return el('div', {}, [
+    el('h2', { text: `Cards (${cards.length}) — one video per card at a time` }),
+    g.chat_on_cpu ? el('div', { class: 'card', style: 'margin-bottom:12px;border-color:var(--warn)' },
+      el('div', { class: 'dim', text: 'Every GPU is making a video, so chat answers on the CPU '
+        + 'for now — slower, and back on a GPU as soon as one is free.' })) : null,
+    el('div', { class: 'grid g2' }, cards.map(c => {
+      const pct = c.vram_total_mb ? c.vram_used_mb / c.vram_total_mb * 100 : 0;
+      const busy = c.state !== 'free';
+      const what = c.state === 'video' ? `making: ${c.job || c.owner || 'a video'}`
+        : busy ? 'getting ready for a video' : 'free — chat runs here, the next video starts here';
+      return el('div', { class: 'card' }, [
+        el('div', { class: 'spread' }, [
+          el('div', { class: 'k faint dim', text: `GPU ${c.index}${c.name ? ' · ' + c.name : ''}` }),
+          tag(busy ? 'video' : 'free', busy ? 'warn' : 'ok'),
+        ]),
+        c.available ? el('div', { class: 'meter' },
+          [el('i', { class: 'used', style: `width:${pct.toFixed(1)}%` })]) : null,
+        el('div', { class: 'h faint dim', style: 'margin-top:8px', text: c.available
+          ? `${gb(c.vram_used_mb)} / ${gb(c.vram_total_mb)} GB · ${num(c.utilization_pct, 0)}% busy`
+            + ` · ${num(c.temperature_c, 0)}°C` : (c.error || 'not readable') }),
+        el('div', { class: 'mono-cell', style: 'margin-top:6px;overflow-wrap:anywhere', text: what }),
+      ]);
+    })),
+  ]);
+}
 function statusTag(s) {
   const k = { ok: 'ok', done: 'ok', running: 'info', queued: '', pending: '',
     failed: 'bad', error: 'bad', oom: 'bad', empty: 'warn', timeout: 'warn',
@@ -593,6 +622,7 @@ PANELS.gpu = async function () {
       stat('Power', num(g.power_w, 0), 'W', g.power_limit_w ? `limit ${num(g.power_limit_w, 0)} W` : null),
       stat('Queue', g.queue_depth ?? DASH, '', `${g.exclusive_waiting || 0} exclusive waiting`),
     ]),
+    gpuCards(g),
     el('h2', { text: 'VRAM & utilization, last few minutes' }),
     el('div', { class: 'grid g2' }, [
       vramCard,
@@ -613,7 +643,8 @@ PANELS.gpu = async function () {
     main.append(el('div', { class: 'card', style: 'padding:0;overflow:auto' },
       table(['Type', 'Model / owner', 'VRAM', 'Held', 'Expires in'],
         g.leases.map(l => [
-          tag(l.lease_type, l.lease_type === 'EXCLUSIVE' ? 'warn' : 'info'),
+          tag(l.on_cpu ? 'CPU' : l.lease_type + ((l.gpus || []).length ? ` · GPU ${l.gpus.join(',')}` : ''),
+            l.on_cpu ? '' : l.lease_type === 'EXCLUSIVE' ? 'warn' : 'info'),
           el('span', { class: 'mono-cell', text: l.model || l.owner }),
           `${mb(l.vram_mb)} MB`, `${num(l.held_for_s, 1)}s`, `${num(l.expires_in_s, 0)}s`,
         ]))));
@@ -724,10 +755,22 @@ async function runningNow(box) {
         ? `${gb(g.vram_used_mb)} / ${gb(g.vram_total_mb)} GB · ${num(g.utilization_pct, 0)}% busy`
         : 'not readable here' }),
     ]),
-    el('div', { class: 'h faint dim', style: 'margin-top:6px', text: leases.length
+    el('div', { class: 'h faint dim', style: 'margin-top:6px;overflow-wrap:anywhere', text: leases.length
       ? 'Using the GPU now: ' + leases.map(l =>
-        `${l.model} (${l.type === 'EXCLUSIVE' ? 'whole card' : 'shared'})`).join(', ')
+        `${l.model} (${l.on_cpu ? 'on the CPU — every GPU is busy'
+          : l.type === 'EXCLUSIVE' ? ((l.gpus || []).length ? `GPU ${l.gpus.join(', ')}` : 'whole card')
+          : 'shared'})`).join(', ')
       : 'Nothing is using the GPU right now.' }),
+    // more than one GPU: one line per card
+    ...((g.cards || []).length > 1 ? g.cards.map(c => el('div', { class: 'row', style: 'margin-top:6px;gap:8px' }, [
+      tag(c.state === 'free' ? 'free' : 'video', c.state === 'free' ? 'ok' : 'warn'),
+      el('span', { class: 'dim', style: 'overflow-wrap:anywhere', text: `GPU ${c.index}: `
+        + (c.state === 'video' ? (c.job || c.owner || 'a video')
+          : c.state === 'free' ? 'free — chat runs here' : 'getting ready for a video')
+        + (c.available ? ` · ${gb(c.vram_used_mb)} / ${gb(c.vram_total_mb)} GB` : '') }),
+    ])) : []),
+    g.chat_on_cpu ? el('div', { class: 'h', style: 'margin-top:8px;color:var(--warn)', text:
+      'Every GPU is making a video, so chat answers on the CPU for now (slower).' }) : null,
   ])];
 
   const work = d.working || [];
@@ -791,7 +834,7 @@ async function runningNow(box) {
     parts.push(el('h2', { text: `Other programs on the GPU (${others.length})` }));
     parts.push(el('div', { class: 'card', style: 'padding:0;overflow:auto' }, table(['PID', 'Program', 'GPU memory'],
       others.map(p => [el('span', { class: 'mono-cell', text: String(p.pid) }), p.name || DASH,
-        p.vram_mb ? `${gb(p.vram_mb)} GB` : DASH]))));
+        (p.vram_mb ? `${gb(p.vram_mb)} GB` : DASH) + (p.gpu != null ? ` · GPU ${p.gpu}` : '')]))));
     parts.push(el('div', { class: 'h faint dim', style: 'margin-top:6px', text:
       'Not part of BOSS AI — shown only, never stopped from here. A video waits until they free the card.' }));
   }
@@ -2117,7 +2160,9 @@ function stPlanEstimate(st, minutes, quality, render, motion, withChars) {
   const moving = motion === 'mix' ? Math.round(scenes / 2) : scenes;
   const clips = moving * clipsPer;
   const refresh = withChars ? moving * (clipsPer - 1) * sp.picture_s * sp.refresh_share : 0;
-  const min = (clips * sp.clip_s + scenes * (sp.picture_s + sp.join_s) + refresh) / 60;
+  // two GPUs: two scenes render at the same time
+  const gpus = Math.max(1, st.gpus || 1);
+  const min = ((clips * sp.clip_s + scenes * sp.picture_s + refresh) / gpus + scenes * sp.join_s) / 60;
   return { scenes, clips, still: scenes - moving, min, measured: sp.measured, videoMin: scenes * per / 60 };
 }
 function stMeter(pct) {

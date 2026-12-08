@@ -57,6 +57,14 @@ from app.training.logger import TrainingLogger
 log = logging.getLogger("boss.engine")
 
 
+def _port_plus(url: str, k: int) -> str:
+    """The video engine of card k: the same address as card 0's, port + k."""
+    from urllib.parse import urlsplit, urlunsplit
+    p = urlsplit(url.rstrip("/"))
+    port = (p.port or (443 if p.scheme == "https" else 80)) + k
+    return urlunsplit((p.scheme, f"{p.hostname}:{port}", p.path, "", ""))
+
+
 class Engine:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
@@ -66,6 +74,8 @@ class Engine:
         self.arbiter = GpuArbiter(s.gpu, self.probe)
         self.arbiter.reclaim = self._reclaim_vram
         self.client = OllamaClient(s.ollama)
+        # more than one GPU: chat answers on the CPU while every card makes a video
+        self.client.cpu_check = self.arbiter.chat_on_cpu_now
         self.registry = ModelRegistry(
             self.client,
             get_models_cfg(),
@@ -127,6 +137,9 @@ class Engine:
         # ---- multimodal (Phase 4A) ----
         self.media = MultimodalRegistry()
         self.comfy: ComfyUIClient | None = None
+        # one video engine per GPU (card -> its client); card 0 is self.comfy
+        self.comfy_pool: dict[int, ComfyUIClient] = {}
+        self._cards_ready: tuple[float, list[int]] | None = None
         self.video: VideoSetup | None = None
         # extra video models installed from Video Studio (name -> its setup)
         self.video_addons: dict[str, VideoSetup] = {}
@@ -190,6 +203,14 @@ class Engine:
         self.memory.init()
         await self._setup_multimodal()
         await self._setup_agent()
+        # more than one GPU: a worker per card for videos side by side, and one
+        # more so other jobs never wait behind them
+        if self.arbiter.multi and self.queue.cfg.workers < self.arbiter.cards + 1:
+            try:
+                self.queue.cfg.workers = self.arbiter.cards + 1
+                log.info("job queue: %d workers (one per GPU, plus one)", self.queue.cfg.workers)
+            except Exception as e:  # noqa: BLE001
+                log.warning("could not raise the job workers for %d GPUs: %s", self.arbiter.cards, e)
         await self.queue.start()
         self._register_job_handlers()
         await self.monitor.start()
@@ -259,14 +280,28 @@ class Engine:
             output_dir=media_out,
             poll_interval_s=s.multimodal.comfyui_poll_interval_s,
         )
+        # more than one GPU: video.sh runs an engine on every card, card k on
+        # the same address with port + k
+        self.comfy_pool = {0: self.comfy}
+        if self.arbiter.multi:
+            for k in range(1, self.arbiter.cards):
+                self.comfy_pool[k] = ComfyUIClient(
+                    _port_plus(s.multimodal.comfyui_url, k),
+                    workflows_dir=workflows,
+                    output_dir=media_out,
+                    poll_interval_s=s.multimodal.comfyui_poll_interval_s,
+                )
+            log.info("video engines: %s", ", ".join(
+                f"GPU {k} at {c.base_url}" for k, c in self.comfy_pool.items()))
         self.media.register(
             ImageAdapter(self.comfy, self.arbiter, output_dir=media_out,
-                         measurements=self._media_measurements.setdefault("image", {}))
+                         measurements=self._media_measurements.setdefault("image", {}),
+                         cards=self)
         )
         self.media.register(
             VideoAdapter(self.comfy, self.arbiter, output_dir=media_out,
                          measurements=self._media_measurements.setdefault("video", {}),
-                         before_run=self._free_vram_for_video)
+                         before_run=self._free_vram_for_video, cards=self)
         )
         self.video = VideoSetup(s.base_dir, s.multimodal.comfyui_url,
                                 on_change=self.media.probe_all)
@@ -293,11 +328,46 @@ class Engine:
         )
         await self.media.probe_all()
 
-    async def _free_vram_for_video(self) -> None:
+    # -- more than one GPU ---------------------------------------------------
+
+    def comfy_for(self, device: int | None) -> ComfyUIClient | None:
+        """The video engine on this card (card 0's for None or an unknown card)."""
+        if device is not None and device in self.comfy_pool:
+            return self.comfy_pool[device]
+        return self.comfy
+
+    async def video_cards_ready(self) -> list[int] | None:
+        """
+        Cards whose video engine answers right now, so a job is never given a
+        card with nothing running on it. None with one GPU (nothing to choose).
+        """
+        if not self.arbiter.multi or len(self.comfy_pool) < 2:
+            return None
+        now = time.monotonic()
+        if self._cards_ready is not None and now - self._cards_ready[0] < 10.0:
+            return list(self._cards_ready[1])
+        checks = await asyncio.gather(*(c.reachable() for c in self.comfy_pool.values()))
+        ready = [k for k, (ok, _err) in zip(self.comfy_pool, checks) if ok]
+        # none answering: behave as with one card (the job reports the real error)
+        ready = ready or [0]
+        self._cards_ready = (now, ready)
+        return list(ready)
+
+    async def _free_vram_for_video(self, devices: tuple[int, ...] = ()) -> None:
         """
         A video needs most of the card. Chat models Ollama keeps resident
         (keep_alive) are unloaded first; they reload on the next chat message.
+        With more than one GPU only when a chat model really sits on the card
+        the video was given (or that cannot be told) — a chat model on the
+        other card stays where it is.
         """
+        devices = tuple(devices or ())
+        if devices and self.arbiter.multi:
+            held = [self.arbiter.ollama_on_card(k) for k in devices]
+            if all(h == 0 for h in held):
+                log.info("no chat model on GPU %s: nothing to unload for this video",
+                         ", ".join(map(str, devices)))
+                return
         try:
             loaded = await self.client.loaded_models()
         except Exception as e:  # noqa: BLE001
@@ -319,12 +389,22 @@ class Engine:
         arbiter calls this only while no video/image job holds the GPU, so the
         video engine's models are idle cache (--highvram keeps them loaded for
         speed): drop them, and any chat model no request is using. Both come
-        back by themselves on the next video / message.
+        back by themselves on the next video / message. With more than one GPU
+        only the engines of cards that are not making a video are asked.
         """
-        comfy = getattr(self, "comfy", None)
-        if comfy is not None:
-            await comfy.free()
-            log.info("asked the video engine to free its cached VRAM for a chat model")
+        pool = getattr(self, "comfy_pool", None) or {}
+        if self.arbiter.multi and len(pool) > 1:
+            busy = self.arbiter.busy_cards()
+            for k, c in pool.items():
+                if k not in busy:
+                    await c.free()
+                    log.info("asked the video engine on GPU %d to free its cached VRAM "
+                             "for a chat model", k)
+        else:
+            comfy = getattr(self, "comfy", None)
+            if comfy is not None:
+                await comfy.free()
+                log.info("asked the video engine to free its cached VRAM for a chat model")
         try:
             loaded = await self.client.loaded_models()
         except Exception as e:  # noqa: BLE001
@@ -502,6 +582,9 @@ class Engine:
         await self.monitor.stop()
         if self.comfy is not None:
             await self.comfy.aclose()
+        for k, c in self.comfy_pool.items():
+            if k != 0:
+                await c.aclose()
         await self.queue.stop()
         self.memory.close()
         await self.client.aclose()

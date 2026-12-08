@@ -27,7 +27,7 @@ import logging
 import random
 import time
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Callable
 
 import httpx
 
@@ -144,6 +144,22 @@ class OllamaClient:
         self.base_url = (base_url or cfg.base_url).rstrip("/")
         self._client: httpx.AsyncClient | None = None
         self._server_version: str | None = None
+        # Set by the engine on servers with more than one GPU: True while every
+        # card is making a video. Calls then ask Ollama for the CPU (num_gpu 0)
+        # instead of pushing a running video out of memory.
+        self.cpu_check: Callable[[], bool] | None = None
+
+    # how long a model answered on the CPU stays in RAM: short, because the
+    # video engines need the RAM while every card is busy
+    CPU_KEEP_ALIVE = "3m"
+
+    def _on_cpu(self) -> bool:
+        if self.cpu_check is None:
+            return False
+        try:
+            return bool(self.cpu_check())
+        except Exception:  # noqa: BLE001 — never let this break a chat
+            return False
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -353,11 +369,14 @@ class OllamaClient:
 
     async def embed(self, model: str, texts: list[str]) -> list[list[float]]:
         """Handles both the newer /api/embed and the legacy /api/embeddings."""
+        body: dict[str, Any] = {"model": model, "input": texts}
+        if self._on_cpu():
+            body.update(options={"num_gpu": 0}, keep_alive=self.CPU_KEEP_ALIVE)
         try:
             data = await self._request(
                 "POST",
                 "/api/embed",
-                json_body={"model": model, "input": texts},
+                json_body=body,
                 timeout_s=60.0,
                 model=model,
             )
@@ -424,6 +443,12 @@ class OllamaClient:
         }
         if keep_alive is not None:
             body["keep_alive"] = keep_alive
+        if self._on_cpu():
+            # every GPU is making a video: answer from the CPU (slower) rather
+            # than wait for a card or squeeze into one mid-render
+            body["options"]["num_gpu"] = 0
+            body["keep_alive"] = self.CPU_KEEP_ALIVE
+            log.info("every GPU is making a video — %s answers on the CPU", model)
         if images:
             # Ollama attaches images to the last user message
             for m in reversed(body["messages"]):

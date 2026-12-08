@@ -96,21 +96,45 @@ class GpuReading:
             total += int(p.get("used_mb") or 0)
         return total
 
+    def ollama_vram_mb(self) -> int | None:
+        """
+        VRAM Ollama's chat models hold on this card. None when it cannot be
+        told: NVML lists no processes here, or some process has no readable
+        name (inside a container the pids can belong to the host).
+        """
+        if not self.processes_supported:
+            return None
+        managed = _managed_pids()
+        total = 0
+        for p in self.processes:
+            name = (p.get("name") or "").lower()
+            if "ollama" in name:
+                total += int(p.get("used_mb") or 0)
+            elif not name and p.get("pid") not in managed and not p.get("is_own"):
+                return None
+        return total
+
 
 def _managed_pids() -> set[int]:
     """
-    Pids of GPU programs BOSS AI itself runs — the hidden video engine
-    (video.sh writes data/comfyui.pid). Its resident VRAM is ours, so it must
-    not block our own video jobs as if it were someone else's system.
+    Pids of GPU programs BOSS AI itself runs — the hidden video engines
+    (video.sh writes data/comfyui.pid, and data/comfyui_gpuN.pid for every
+    further card). Their resident VRAM is ours, so it must not block our own
+    video jobs as if it were someone else's system.
     """
     base = Path(os.environ.get("BOSS_HOME") or Path(__file__).resolve().parent.parent)
     out: set[int] = set()
     try:
-        txt = (base / "data" / "comfyui.pid").read_text().strip()
-        if txt.isdigit():
-            out.add(int(txt))
+        files = sorted((base / "data").glob("comfyui*.pid"))
     except OSError:
-        pass
+        files = []
+    for f in files:
+        try:
+            txt = f.read_text().strip()
+            if txt.isdigit():
+                out.add(int(txt))
+        except OSError:
+            pass
     return out
 
 
@@ -127,6 +151,7 @@ class GpuProbe:
     def __init__(self, device_index: int = 0) -> None:
         self.device_index = int(os.environ.get("BOSS_GPU_INDEX", device_index))
         self._handle: Any = None
+        self._handles: dict[int, Any] = {}     # the other cards, opened on first read
         self._initialised = False
         self._init_error: str | None = None
         self._driver_version: str | None = None
@@ -200,6 +225,7 @@ class GpuProbe:
                 pass
         self._initialised = False
         self._handle = None
+        self._handles.clear()
 
     @property
     def available(self) -> bool:
@@ -213,17 +239,42 @@ class GpuProbe:
         """Mark a pid as ours, so it is excluded from `foreign_vram_mb`."""
         self._own_pids.add(int(pid))
 
+    def device_count(self) -> int:
+        """GPUs NVML can see (0 when it cannot be read)."""
+        if not self.available and not self.init():
+            return 0
+        return int(self._device_count)
+
     # -- reading -----------------------------------------------------------
 
     def read(self, *, with_processes: bool = True) -> GpuReading:
+        """The card this probe watches (BOSS_GPU_INDEX, normally GPU 0)."""
         if not self.available and not self.init():
             return GpuReading(available=False, error=self._init_error)
+        return self._read_handle(self._handle, self.device_index, with_processes)
 
+    def read_device(self, index: int, *, with_processes: bool = True) -> GpuReading:
+        """Any one card, for servers with more than one GPU."""
+        if not self.available and not self.init():
+            return GpuReading(available=False, error=self._init_error)
+        if index == self.device_index:
+            return self._read_handle(self._handle, index, with_processes)
         try:
-            mem = _nvml.nvmlDeviceGetMemoryInfo(self._handle)
+            if not 0 <= index < self._device_count:
+                raise ValueError(f"no GPU {index} (this server has {self._device_count})")
+            handle = self._handles.get(index)
+            if handle is None:
+                handle = self._handles[index] = _nvml.nvmlDeviceGetHandleByIndex(index)
+        except Exception as e:  # noqa: BLE001
+            return GpuReading(available=False, index=index, error=f"{type(e).__name__}: {e}")
+        return self._read_handle(handle, index, with_processes)
+
+    def _read_handle(self, handle: Any, index: int, with_processes: bool) -> GpuReading:
+        try:
+            mem = _nvml.nvmlDeviceGetMemoryInfo(handle)
             r = GpuReading(
                 available=True,
-                index=self.device_index,
+                index=index,
                 driver_version=self._driver_version,
                 vram_total_mb=int(mem.total // _MB),
                 vram_used_mb=int(mem.used // _MB),
@@ -234,50 +285,52 @@ class GpuProbe:
             err = f"nvmlDeviceGetMemoryInfo failed: {type(e).__name__}: {e}"
             log.error("GPU probe: %s", err)
             self._initialised = False  # force re-init next time
-            return GpuReading(available=False, error=err)
+            self._handles.clear()
+            return GpuReading(available=False, index=index, error=err)
 
         # Everything below is best-effort: a missing optional metric must not
         # take down admission control.
         try:
-            r.name = _as_str(_nvml.nvmlDeviceGetName(self._handle))
+            r.name = _as_str(_nvml.nvmlDeviceGetName(handle))
         except Exception:
             pass
         try:
-            major, minor = _nvml.nvmlDeviceGetCudaComputeCapability(self._handle)
+            major, minor = _nvml.nvmlDeviceGetCudaComputeCapability(handle)
             r.compute_capability = f"{major}.{minor}"
         except Exception:
             pass
         try:
-            r.utilization_pct = int(_nvml.nvmlDeviceGetUtilizationRates(self._handle).gpu)
+            r.utilization_pct = int(_nvml.nvmlDeviceGetUtilizationRates(handle).gpu)
         except Exception:
             pass
         try:
             r.temperature_c = int(
-                _nvml.nvmlDeviceGetTemperature(self._handle, _nvml.NVML_TEMPERATURE_GPU)
+                _nvml.nvmlDeviceGetTemperature(handle, _nvml.NVML_TEMPERATURE_GPU)
             )
         except Exception:
             pass
         try:
-            r.power_w = round(_nvml.nvmlDeviceGetPowerUsage(self._handle) / 1000.0, 1)
+            r.power_w = round(_nvml.nvmlDeviceGetPowerUsage(handle) / 1000.0, 1)
         except Exception:
             pass
         try:
             r.power_limit_w = round(
-                _nvml.nvmlDeviceGetEnforcedPowerLimit(self._handle) / 1000.0, 1
+                _nvml.nvmlDeviceGetEnforcedPowerLimit(handle) / 1000.0, 1
             )
         except Exception:
             pass
 
         if with_processes:
-            r.processes_supported, r.processes = self._read_processes()
+            r.processes_supported, r.processes = self._read_processes(handle)
             self._processes_supported = r.processes_supported
 
         return r
 
-    def _read_processes(self) -> tuple[bool, list[dict[str, Any]]]:
+    def _read_processes(self, handle: Any = None) -> tuple[bool, list[dict[str, Any]]]:
         procs: list[dict[str, Any]] = []
         try:
-            raw = _nvml.nvmlDeviceGetComputeRunningProcesses(self._handle)
+            raw = _nvml.nvmlDeviceGetComputeRunningProcesses(
+                handle if handle is not None else self._handle)
         except Exception as e:
             # Common inside containers: NVML_ERROR_NOT_SUPPORTED / NO_PERMISSION.
             # "Unknown", not "none".

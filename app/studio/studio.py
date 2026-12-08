@@ -27,6 +27,7 @@ stopped.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -266,6 +267,8 @@ class Studio:
             "max_scenes": pl.MAX_SCENES,
             "smart_ready": self.smart_ready(),
             "best": self.best_status(),
+            # more than one GPU: scenes render side by side, one per card
+            "gpus": len(await self._ready_cards() or [0]),
         }
 
     def best_status(self) -> dict[str, Any]:
@@ -335,27 +338,96 @@ class Studio:
 
         self.tasks[key] = asyncio.create_task(wrap())
 
+    # ── more than one GPU: one step per card at a time ───────────────────
+
+    async def _ready_cards(self) -> list[int] | None:
+        """Cards whose video engine answers (None: one GPU, nothing to choose)."""
+        fn = getattr(self.engine, "video_cards_ready", None)
+        if fn is None:
+            return None
+        try:
+            return await fn()
+        except Exception as e:  # noqa: BLE001
+            log.warning("could not check which GPUs have a video engine: %s", e)
+            return None
+
+    def _comfy_on(self, lease):
+        """The video engine of the card a lease holds (card 0's otherwise)."""
+        device = getattr(lease, "device", None)
+        fn = getattr(self.engine, "comfy_for", None)
+        if device is None or fn is None:
+            return self.comfy
+        return fn(device) or self.comfy
+
+    async def _each(self, sid: str, items: list[Any], fn) -> None:
+        """
+        fn(item) for every item — as many at a time as there are GPUs with a
+        video engine, one after another with one GPU. After a failure or a
+        Pause no new item starts; the ones already rendering are allowed to
+        finish (their work is kept), then the failure / pause goes on up.
+        """
+        items = list(items)
+        cards = await self._ready_cards() if len(items) > 1 else None
+        width = min(len(cards), len(items)) if cards else 1
+        if width <= 1:
+            for it in items:
+                await fn(it)
+            return
+        queue, errors = list(items), []
+
+        async def worker() -> None:
+            while queue and not errors and sid not in self._pause:
+                it = queue.pop(0)
+                try:
+                    await fn(it)
+                except Exception as e:  # noqa: BLE001
+                    errors.append(e)
+                    return
+
+        tasks = [asyncio.create_task(worker()) for _ in range(width)]
+        try:
+            await asyncio.gather(*tasks)
+        except BaseException:
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
+        if errors:
+            raise errors[0]
+        self._check_pause(sid)
+
     async def _render(self, wf: dict[str, Any], dest: Path, *, label: str,
                       timeout: float = 1800) -> list[Path]:
-        """Run one ComfyUI workflow with the whole GPU; returns the files it made."""
+        """Run one ComfyUI workflow with a whole card; returns the files it made."""
+        cards = await self._ready_cards()
         async with self.engine.arbiter.lease(
             vram_mb=24000, lease_type=LeaseType.EXCLUSIVE, owner="studio",
             model=f"comfyui:{label}", timeout_s=3600,
-        ):
-            await self.engine._free_vram_for_video()
-            pid = await self.comfy.queue(wf)
+            **({"devices": cards} if cards is not None else {}),
+        ) as lease:
+            comfy = self._comfy_on(lease)
+            devices = tuple(getattr(lease, "devices", ()) or ())
+            if devices:
+                await self.engine._free_vram_for_video(devices)
+            else:
+                await self.engine._free_vram_for_video()
+            pid = await comfy.queue(wf)
             try:
-                entry = await self.comfy.wait(pid, timeout_s=timeout)
+                entry = await comfy.wait(pid, timeout_s=timeout)
             except asyncio.CancelledError:
-                await self.comfy.interrupt()
+                await comfy.interrupt()
                 raise
-            items = self.comfy.collect_outputs(entry)
+            items = comfy.collect_outputs(entry)
             if not items:
                 raise RuntimeError(f"the {label} step finished but produced no file")
-            return [await self.comfy.download(i, dest) for i in items]
+            return [await comfy.download(i, dest) for i in items]
 
     async def _upload(self, path: Path) -> str:
-        return await self.comfy.upload_image(path.read_bytes(), path.name)
+        # Every card's engine reads the same input folder. Two scenes can send
+        # a file with the same name at the same moment (last_1.png of scene 3
+        # and of scene 4), so the name carries where the file came from.
+        tag = hashlib.sha1(str(path.resolve()).encode("utf-8")).hexdigest()[:8]
+        return await self.comfy.upload_image(path.read_bytes(), f"{tag}_{path.name}")
 
     async def _llm(self, messages: list[dict[str, str]], max_tokens: int = 3000) -> str:
         model, _ = self.engine.registry.resolve_role("creative")
@@ -520,13 +592,20 @@ class Studio:
                 cmd = train_cmd(self.spy, self.kohya,
                                 self.comfy_dir / "models" / "checkpoints" / wfs.SDXL_CKPT,
                                 img, out, name)
+                cards = await self._ready_cards()
                 async with self.engine.arbiter.lease(
                     vram_mb=24000, lease_type=LeaseType.EXCLUSIVE, owner="studio.train",
                     model="kohya:sdxl-lora", timeout_s=3600,
-                ):
-                    await self.engine._free_vram_for_video()
-                    await self.comfy.free()
-                    await self._run_trainer(cid, cmd, d / "kohya" / "train.log")
+                    **({"devices": cards} if cards is not None else {}),
+                ) as lease:
+                    devices = tuple(getattr(lease, "devices", ()) or ())
+                    if devices:
+                        await self.engine._free_vram_for_video(devices)
+                    else:
+                        await self.engine._free_vram_for_video()
+                    await self._comfy_on(lease).free()
+                    await self._run_trainer(cid, cmd, d / "kohya" / "train.log",
+                                            gpu=devices[0] if devices else None)
                 lora = out / f"{name}.safetensors"
                 if not lora.exists():
                     raise RuntimeError("training finished without writing the LoRA file — see kohya/train.log")
@@ -540,8 +619,12 @@ class Studio:
                      message="ready — use this character in a story")
             self.chars.save(c)
 
-    async def _run_trainer(self, cid: str, cmd: list[str], logfile: Path) -> None:
+    async def _run_trainer(self, cid: str, cmd: list[str], logfile: Path,
+                           gpu: int | None = None) -> None:
         env = {**os.environ, "PYTHONUNBUFFERED": "1", "HF_HOME": str(self.base / "studio" / "hf")}
+        if gpu is not None:
+            # more than one GPU: train on the card this job was given, not on GPU 0
+            env["CUDA_VISIBLE_DEVICES"] = str(gpu)
         proc = await asyncio.create_subprocess_exec(
             *cmd, cwd=str(self.kohya), env=env,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
@@ -635,14 +718,19 @@ class Studio:
         scenes = s.get("scenes", [])
         refresh = sp["picture_s"] * sp["refresh_share"] if s.get("characters") else 0.0
 
+        # more than one GPU: the GPU work is shared between the cards (joining
+        # the scenes with ffmpeg is not)
+        arb = getattr(self.engine, "arbiter", None)
+        cards = arb.cards if getattr(arb, "multi", False) else 1
+
         def cost(x, fresh: bool) -> tuple[int, float]:
             want = self._want(s, x)
             have = 0 if fresh else len(x.get("clips") or [])
             clips = max(0, want - have)
             refreshes = max(0, want - 1) - max(0, have - 1)
-            secs = (clips * sp["clip_s"] + max(0, refreshes) * refresh + sp["join_s"]
-                    + (sp["picture_s"] if fresh or not x.get("keyframe") else 0))
-            return clips, secs
+            gpu = (clips * sp["clip_s"] + max(0, refreshes) * refresh
+                   + (sp["picture_s"] if fresh or not x.get("keyframe") else 0))
+            return clips, gpu / cards + sp["join_s"]
 
         left = [cost(x, False) for x in scenes if x.get("status") != "done"]
         whole = [cost(x, True) for x in scenes]
@@ -651,7 +739,7 @@ class Studio:
                 "minutes_total": round(sum(t for _, t in whole) / 60),
                 "video_minutes": round(sum(self._secs(x) for x in scenes) / 60, 1),
                 "still_scenes": sum(1 for x in scenes if self._want(s, x) == 0),
-                "measured": sp["measured"]}
+                "measured": sp["measured"], "gpus": cards}
 
     def _story_fail(self, sid: str, status: str):
         def f(err: str) -> None:
@@ -1033,8 +1121,9 @@ class Studio:
         style = wfs.style_text(s["style"])
         todo = [x["n"] for x in s["scenes"]
                 if x["status"] != "done" and not self._has(sid, x.get("keyframe"))]
-        for i, n in enumerate(todo):
-            self._step(sid, f"drawing picture {i + 1} of {len(todo)} (scene {n})")
+
+        async def picture(n: int) -> None:
+            self._step(sid, f"drawing picture {todo.index(n) + 1} of {len(todo)} (scene {n})")
             x = self._scene_of(sid, n)
             present, loras, ref = await self._look(x, chars)
             kw, kh = KEYFRAME_SIZE[s["shape"]]
@@ -1047,6 +1136,8 @@ class Studio:
             # a new picture makes the scene's old clips wrong
             self._set_scene(sid, n, keyframe=f"scene_{n:03d}/{files[0].name}",
                             clips=[], starts={}, video=None)
+
+        await self._each(sid, todo, picture)    # two GPUs: two pictures at a time
 
     async def _clips(self, sid: str, tools: dict[str, bool]) -> None:
         """Step 2: clips in rounds — clip 1 of every scene, then clip 2, ..."""
@@ -1069,13 +1160,16 @@ class Studio:
                     and self._want(s, x) >= rnd and len(self._clips_of(sid, x)) == rnd - 1]
             if not todo:
                 continue
-            if rnd > 1:   # start frames first: one SDXL batch for the whole round
-                for i, n in enumerate(todo):
-                    self._step(sid, f"getting clip {rnd} ready, keeping faces the same "
-                                    f"({i + 1} of {len(todo)})")
-                    await self._start_frame(sid, n, rnd, chars, style)
-            for i, n in enumerate(todo):
-                self._step(sid, f"animating clip {rnd} — {i + 1} of {len(todo)} (scene {n})")
+            # two GPUs: two scenes at a time (each scene's clips stay in order,
+            # because a round only starts once the one before it is finished)
+            async def ready(n: int, rnd: int = rnd, todo: list[int] = todo) -> None:
+                self._step(sid, f"getting clip {rnd} ready, keeping faces the same "
+                                f"({todo.index(n) + 1} of {len(todo)})")
+                await self._start_frame(sid, n, rnd, chars, style)
+
+            async def animate(n: int, rnd: int = rnd, todo: list[int] = todo) -> None:
+                self._step(sid, f"animating clip {rnd} — {todo.index(n) + 1} of {len(todo)} "
+                                f"(scene {n})")
                 x = self._scene_of(sid, n)
                 start = x["keyframe"] if rnd == 1 else (x.get("starts") or {}).get(str(rnd))
                 if not self._has(sid, start):
@@ -1088,6 +1182,10 @@ class Studio:
                 self._record_speed(speed_key, time.monotonic() - t0)
                 vids = [f for f in files if f.suffix.lower() in (".mp4", ".webm", ".mov", ".mkv")] or files
                 self._set_scene(sid, n, clips=self._clips_of(sid, x) + [f"scene_{n:03d}/{vids[0].name}"])
+
+            if rnd > 1:   # start frames first: one SDXL batch for the whole round
+                await self._each(sid, todo, ready)
+            await self._each(sid, todo, animate)
 
     async def _start_frame(self, sid: str, n: int, rnd: int, chars: list[dict[str, Any]],
                            style: str) -> None:

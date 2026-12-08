@@ -26,6 +26,7 @@ import statistics
 import time
 from collections import deque
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from app.ollama_client import OllamaClient, OllamaError
@@ -526,6 +527,9 @@ class ModelRegistry:
             )
             return None
 
+        # More than one GPU: Ollama may load the model onto any card, so every
+        # card is held and the used VRAM of all of them is compared.
+        multi = bool(getattr(self.arbiter, "multi", False))
         try:
             async with self.arbiter.lease(
                 vram_mb=info.est_vram_mb,
@@ -533,6 +537,7 @@ class ModelRegistry:
                 owner="registry.measure",
                 model=name,
                 timeout_s=timeout_s,
+                **({"whole": True} if multi else {}),
             ):
                 # make sure nothing is resident before we start
                 for other in await self.client.loaded_models():
@@ -540,6 +545,22 @@ class ModelRegistry:
                     if other_name and other_name != name:
                         await self.client.unload(other_name)
                 await asyncio.sleep(1.5)
+
+                if multi:
+                    used_before = self.arbiter.used_mb()
+                    if used_before is None:
+                        return None
+                    await self.client.chat(
+                        name, [{"role": "user", "content": "ok"}],
+                        max_tokens=1, keep_alive="2m", timeout_s=timeout_s,
+                    )
+                    await asyncio.sleep(1.5)
+                    used_after = self.arbiter.used_mb()
+                    if used_after is None:
+                        return None
+                    before = SimpleNamespace(vram_used_mb=used_before)
+                    after = SimpleNamespace(vram_used_mb=used_after)
+                    return self._record_measurement(name, info, before, after)
 
                 self.arbiter.invalidate_reading()
                 before = self.arbiter.probe.read(with_processes=False)
@@ -560,32 +581,36 @@ class ModelRegistry:
                 if not after.available:
                     return None
 
-                delta = after.vram_used_mb - before.vram_used_mb
-                if delta <= 0:
-                    log.warning(
-                        "measurement for %s gave a non-positive delta (%d MB). The model "
-                        "was probably already resident. Keeping the estimate of %d MB.",
-                        name,
-                        delta,
-                        info.est_vram_mb,
-                    )
-                    return None
-
-                self._measured[name] = delta
-                info.measured_vram_mb = delta
-                info.sequential_only = info.vram_mb >= self.seq_threshold_mb
-                self._save_measurements()
-                log.info(
-                    "MEASURED %s: %d MB (estimate was %d MB, off by %+d%%)",
-                    name,
-                    delta,
-                    info.est_vram_mb,
-                    int(100 * (info.est_vram_mb - delta) / max(1, delta)),
-                )
-                return delta
+                return self._record_measurement(name, info, before, after)
         except Exception as e:
             log.error("measurement of %s failed: %s: %s", name, type(e).__name__, e)
             return None
+
+    def _record_measurement(self, name: str, info, before, after) -> int | None:
+        """Store the VRAM the model added (after - before), or None if that is not believable."""
+        delta = after.vram_used_mb - before.vram_used_mb
+        if delta <= 0:
+            log.warning(
+                "measurement for %s gave a non-positive delta (%d MB). The model "
+                "was probably already resident. Keeping the estimate of %d MB.",
+                name,
+                delta,
+                info.est_vram_mb,
+            )
+            return None
+
+        self._measured[name] = delta
+        info.measured_vram_mb = delta
+        info.sequential_only = info.vram_mb >= self.seq_threshold_mb
+        self._save_measurements()
+        log.info(
+            "MEASURED %s: %d MB (estimate was %d MB, off by %+d%%)",
+            name,
+            delta,
+            info.est_vram_mb,
+            int(100 * (info.est_vram_mb - delta) / max(1, delta)),
+        )
+        return delta
 
     async def measure_all(self, *, only_unmeasured: bool = True) -> dict[str, int | None]:
         """

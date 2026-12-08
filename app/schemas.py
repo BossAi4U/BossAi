@@ -291,6 +291,10 @@ class LeaseInfo(BaseModel):
     acquired_at: float
     held_for_s: float
     expires_in_s: float
+    # servers with more than one GPU: the card(s) a video job holds, and
+    # whether a chat answer runs on the CPU because every card is busy
+    gpus: list[int] = []
+    on_cpu: bool = False
 
 
 class GpuSnapshot(BaseModel):

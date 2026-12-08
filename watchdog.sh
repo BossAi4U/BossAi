@@ -66,12 +66,14 @@ check_once() {
   #    switched it off in the dashboard
   #    A start can take up to 3 minutes; after a failed one, wait 10 minutes
   #    before trying again so a broken engine cannot stall the other checks.
+  #    With several GPUs there is one engine per card; "video.sh alive" checks
+  #    them all and "ensure" starts only the ones that are down.
   local vfail="${HERE}/data/comfyui.lastfail"
   if [ -f "${HERE}/data/video.ready" ] && [ ! -f "${HERE}/data/comfyui.stopped" ] \
-     && ! pid_alive "${HERE}/data/comfyui.pid" "ComfyUI/main.py" >/dev/null \
+     && ! bash "${HERE}/video.sh" alive >/dev/null 2>&1 \
      && { [ ! -f "$vfail" ] || [ $(( $(date +%s) - $(stat -c %Y "$vfail" 2>/dev/null || echo 0) )) -gt 600 ]; }; then
     wlog "video engine is not running — starting it"
-    if bash "${HERE}/video.sh" start >> "$WD_LOG" 2>&1; then
+    if bash "${HERE}/video.sh" ensure >> "$WD_LOG" 2>&1; then
       rm -f "$vfail"; wlog "video engine started"
     else
       touch "$vfail"; wlog "video engine failed to start (see logs/comfyui.log) — next try in 10 min"
