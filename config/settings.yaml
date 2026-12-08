@@ -1,0 +1,193 @@
+# BOSS AI MODEL V8 — runtime settings
+# Build By Ali Raja
+#
+# Everything here is live-editable. The API validates on load and refuses to
+# start on an invalid file rather than silently using defaults.
+# Env vars (BOSS_*) override these; see .env.example.
+
+server:
+  host: "127.0.0.1"        # NEVER 0.0.0.0 — go through your reverse proxy
+  port: 8713
+  workers: 1               # >1 requires Redis for the arbiter lock
+  request_max_bytes: 33554432  # 32 MiB — room for base64 images/audio from the dashboard
+  cors_origins: []         # empty = same-origin only
+
+ollama:
+  # Discovered at startup; this is only the fallback if discovery fails.
+  base_url: "http://127.0.0.1:11434"
+  connect_timeout_s: 5.0
+  read_timeout_s: 180.0        # long: a big model's first token can be slow
+  total_timeout_s: 300.0
+  max_retries: 2
+  retry_backoff_s: 0.75
+  # keep_alive controls how long Ollama holds a model in VRAM after a request.
+  # Short values free VRAM faster but pay reload cost. Tune after measuring.
+  keep_alive: "5m"
+  keep_alive_large: "30s"      # for models marked sequential_only
+
+gpu:
+  enabled: true                # false = run CPU-only / no arbiter admission checks
+  reserve_mb: 3072             # headroom never allocated (Section 6)
+  max_concurrent_inference: 2  # START LOW. Raise only after measuring.
+  lease_ttl_s: 600             # a crashed holder cannot deadlock the GPU
+  admission_timeout_s: 120     # how long a request waits for a lease
+  poll_interval_s: 0.25
+  oom_cooldown_s: 60           # after an OOM, drop concurrency for this long
+  oom_cooldown_concurrency: 1
+  # If another process (e.g. your existing video system) holds more than this
+  # much VRAM, the arbiter refuses EXCLUSIVE leases and warns on SHARED ones.
+  foreign_process_block_mb: 2048
+  # Models whose estimated footprint exceeds this are marked sequential_only.
+  sequential_only_threshold_mb: 20480
+
+router:
+  # Stage 2 (LLM classification) only runs when stage 1 confidence is below this
+  stage1_confidence_threshold: 0.6
+  stage2_enabled: true
+  stage2_timeout_s: 3.0
+  stage2_max_prompt_chars: 1200
+  default_class: "general_chat"
+
+orchestrator:
+  per_model_max_tokens: 1400
+  specialist_timeout_s: 150.0
+  min_useful_answer_chars: 40      # below this, treat as a failed specialist
+  fail_fast_on_all_errors: false
+
+synthesizer:
+  max_tokens: 2000
+  timeout_s: 180.0
+  # If the synthesized answer is shorter than this fraction of the best
+  # specialist answer, fall back to that specialist instead.
+  min_length_ratio: 0.45
+  include_trace_in_response: true
+  temperature: 0.3
+
+debate:
+  enabled: false                 # off by default (Section 9)
+  rounds: 2
+  max_rounds: 3
+  peer_answer_max_chars: 2000
+  per_round_max_tokens: 900
+  total_wall_clock_s: 420
+
+cache:
+  enabled: true
+  exact_ttl_s: 3600
+  semantic_enabled: false        # needs an embedding model; enabled by registry
+  semantic_threshold: 0.95
+  semantic_ttl_s: 1800
+  # Never semantically cache these classes — answers must be fresh/unique
+  semantic_exclude_classes:
+    - coding
+    - debugging
+    - creative
+    - math
+
+memory:
+  enabled: false                 # enabled once an embedding model is present
+  backend: "sqlite"              # sqlite | qdrant | pgvector
+  top_k: 4
+  max_context_chars: 2400
+  summary_after_turns: 6
+
+queue:
+  backend: "auto"                # auto = redis if reachable, else in-process
+  redis_url: "redis://127.0.0.1:6379/0"
+  job_ttl_s: 86400
+  max_queued: 200
+  workers: 2
+
+security:
+  auth_required: true
+  # Keys live in .env as BOSS_API_KEYS (comma-separated). Hashed at rest.
+  rate_limit_per_minute: 60
+  rate_limit_burst: 15
+  # room for a file attached in chat (~40k chars) plus the conversation;
+  # ollama.sh starts Ollama with a 16k-token context to match
+  max_prompt_chars: 60000
+  max_messages_per_request: 60
+  redact_patterns_in_logs: true
+
+logging:
+  level: "INFO"
+  json: true
+  file: "logs/boss-ai.log"
+  max_bytes: 10485760
+  backups: 5
+  log_prompts: false             # keep false in production
+
+autopilot:
+  # Run the installer once; the rest happens on its own.
+  # Chores wait for an IDLE GPU — the card belongs to your requests and to your
+  # video system. A maintenance task that slows a chat request has made things
+  # worse, however useful it is.
+  enabled: true
+  startup_delay_s: 120        # let the engine settle before touching anything
+  tick_interval_s: 30
+
+  measure_vram: true          # replace VRAM estimates with real measurements
+  idle_before_measure_s: 120
+  measure_interval_s: 300     # one model per pass, EXCLUSIVE lease each time
+
+  reprobe_runtimes: true      # notice ComfyUI / Docker / TTS appearing later
+  reprobe_interval_s: 300
+
+  rediscover_models: true     # pick up a model you pulled yourself
+  rediscover_interval_s: 600
+
+  first_eval: true            # run the evaluation ONCE, on an idle GPU
+  idle_before_eval_s: 600     # 10 minutes of quiet before it starts
+  first_eval_timeout_s: 3600
+
+  dataset_report: true
+  dataset_interval_s: 86400
+
+  # It will NEVER: pull a model, train, apply a routing change, or delete
+  # anything of yours. Those need your decision.
+
+training:
+  # Track B. Logs interactions so the collective can later teach ONE model.
+  # Logging only — nothing is ever trained without your explicit go-ahead.
+  enabled: true
+  dedupe_threshold: 0.8       # prompt similarity above which samples are merged
+
+agent:
+  enabled: true
+  # Sandbox for model-written code. If Docker is unavailable, code execution is
+  # DISABLED — there is no host fallback, deliberately.
+  sandbox_image: "python:3.12-slim"
+  pull_sandbox_image: false     # true = pull it once at startup if missing
+  sandbox_cpus: 2.0
+  sandbox_memory_mb: 2048
+  step_timeout_s: 120
+  # Hard budgets. An over-budget run stops and returns partial results.
+  max_steps: 25
+  max_wall_clock_s: 900
+  max_exclusive_gpu_steps: 4
+  workspace_ttl_s: 604800       # 7 days
+
+multimodal:
+  enabled: true
+  # Existing ComfyUI. WAN 2.2 setup: see docs/WAN22_VASTAI.md and
+  # scripts/install_wan22.sh. The installer never replaces this runtime.
+  comfyui_url: "http://127.0.0.1:8188"
+  comfyui_poll_interval_s: 2.0
+  # Workflows live here as API-format JSON exported from ComfyUI (Save (API Format)).
+  # UI workflow JSON files are not accepted by the ComfyUI /prompt API.
+  workflows_dir: "config/workflows"
+  output_dir: "data/media"
+  # Transcription. faster-whisper is NOT installed by default (it pulls CUDA
+  # libraries); install it yourself to enable speech-to-text.
+  whisper_model_size: "base"        # tiny | base | small | medium | large-v3
+  whisper_compute_type: "auto"
+  # Text to speech: piper if you give it a voice, else espeak-ng, else off.
+  tts_voice_path: null
+  # Video is ALWAYS a queued job, never inline. This is not configurable.
+  video_timeout_s: 2400
+  image_timeout_s: 600
+
+monitoring:
+  metrics_enabled: true
+  sample_interval_s: 2.0
+  history_points: 150            # ~5 min at 2s

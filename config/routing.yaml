@@ -1,0 +1,317 @@
+# BOSS AI MODEL V8 — routing policy
+# Build By Ali Raja
+#
+# Which roles answer which class of request, and whether the synthesizer runs.
+# Section 5.2 of the spec. Edit freely — this is the main quality dial.
+#
+# path:
+#   fast        -> one model, streamed straight to the user, no synthesis
+#   collective  -> N specialists in parallel, then synthesis
+#   multimodal  -> handed to a multimodal adapter (Phase 4)
+#
+# roles must exist in config/models.yaml. Unavailable roles fall back via the
+# chain defined there; if nothing resolves, the request degrades to 'general'.
+
+classes:
+
+  greeting:
+    path: fast
+    roles: [general]
+    debate: false
+
+  simple_factual:
+    path: fast
+    roles: [general]
+    debate: false
+
+  general_chat:
+    path: fast
+    roles: [general]
+    debate: false
+
+  technical_explain:
+    path: collective
+    roles: [general, reasoning]
+    debate: false
+
+  coding:
+    path: collective
+    roles: [coding, code_review]
+    debate: false
+    # the reviewer sees the coder's output, not the other way round
+    sequence: review_after
+    primary_role: coding
+
+  debugging:
+    path: collective
+    roles: [coding, reasoning]
+    debate: false
+    primary_role: coding
+
+  code_review:
+    path: collective
+    roles: [code_review, reasoning]
+    debate: false
+    primary_role: code_review
+
+  complex_reasoning:
+    path: collective
+    roles: [reasoning, general]
+    debate: false
+
+  math:
+    path: collective
+    roles: [reasoning, general]
+    debate: false
+
+  creative:
+    path: fast          # synthesis flattens voice — do not merge drafts
+    roles: [creative]
+    debate: false
+
+  business:
+    path: collective
+    roles: [reasoning, general]
+    debate: false
+
+  research:
+    path: collective
+    roles: [reasoning, long_context, general]
+    debate: false
+    mark_uncertainty: true
+
+  long_form_analysis:
+    path: collective
+    roles: [reasoning, long_context, general]
+    debate: false
+
+  multi_domain:
+    path: collective
+    roles: [reasoning, coding, general, creative]
+    debate: false
+
+  # --- multimodal classes are routed in Phase 4; declared here so the router
+  # --- returns a clear "capability not available yet" instead of guessing.
+  vision:
+    path: multimodal
+    capability: vision
+  image_gen:
+    path: multimodal
+    capability: image
+  video_gen:
+    path: multimodal
+    capability: video
+  audio:
+    path: multimodal
+    capability: audio
+
+
+# Stage-1 classifier rules. Evaluated in order; first match with sufficient
+# confidence wins. Cheap, deterministic, and fully inspectable.
+stage1:
+  # ORDER MATTERS, and the eval harness measures whether this order is right.
+  # `eval/report.md` has a "Routing accuracy" section listing every misroute —
+  # fix rules here, then re-run `bash eval.sh` to confirm.
+  #
+  # Note on regex: `.` does NOT match a newline here, so a pattern like
+  # `review .{0,40} code` will NOT span lines. Multi-line prompts (a sentence
+  # then a ``` block) need their own patterns. That caught us once already.
+
+  # very short + greeting-ish
+  - class: greeting
+    confidence: 0.95
+    max_chars: 60
+    any_regex:
+      - '^\s*(hi|hey|hello|yo|salam|salaam|assalam|aoa|hallo|hola)\b'
+      - '^\s*(thanks|thank you|shukriya|ok|okay|kk|cool|nice|great)\s*[.!]*\s*$'
+      # "thanks, that worked" — an acknowledgement, not a new request
+      - '^\s*(thanks|thank you|shukriya)\b'
+      - '^\s*(that|it) (worked|works|did it|fixed it)\b'
+      - '^\s*(good\s*(morning|evening|night|afternoon))\b'
+      - '^\s*(kya haal|kaise ho|kaisay ho|how are you)\b'
+
+  - class: debugging
+    confidence: 0.92
+    any_regex:
+      - '\b(traceback|stack ?trace|exception|segfault|undefined is not a function|cannot read propert|nullpointer|panic:)\b'
+      # named exception types — these appear in pasted output constantly
+      - '\b(type|value|name|syntax|reference|runtime|key|index|attribute|import|os|io|zero ?division|modulenotfound|assertion|permission|timeout|connection|memory)error\b'
+      - '\bcuda error\b'
+      - '\bno kernel image\b'
+      - '\bwhat (is|.?s) (likely |probably )?(wrong|happening|going on)\b'
+      - '\b(keeps? |gets? )(getting )?(killed|crashing|dying|restarting)\b'
+      - '\b(my |the )?\w*\s?(code|app|script|query|job|service) is (slow|slower|hanging|leaking|stuck)\b'
+      - '\binconsistent (results?|output|behaviour|behavior)\b'
+      - '\b(error|bug|fails?|failing|crash(es|ing)?|broken|not working|doesn.t work)\b.{0,80}\b(why|fix|help|debug|cause|wrong)\b'
+      - '\bwhy (is|does|do|am|are|did)\b.{0,60}\b(not work|fail|error|crash|broken|wrong|happening)\b'
+      - '^\s*(fix|debug)\b'
+      - '\b(this|it) (crashes|hangs|times out|returns nothing)\b'
+
+  # "Review this plan" / "what could go wrong" is analysis of an approach, not
+  # a code review. This sits before code_review because that rule's bare
+  # "review this" pattern would otherwise claim it.
+  - class: long_form_analysis
+    confidence: 0.9
+    any_regex:
+      - '\breview (this|the|our|my) (plan|approach|design|proposal|strategy|architecture)\b'
+      - '\bwhat could go wrong\b'
+      - '\bwhat should i watch (for|out for)\b'
+
+  - class: code_review
+    confidence: 0.88
+    any_regex:
+      - '\b(review|audit|critique|optimi[sz]e|refactor)\b.{0,40}\b(code|function|class|pr|pull request|implementation|script|module)\b'
+      - '\bcode review\b'
+      - '\b(is|does)\s+(this|my)\s+(code|function|implementation)\b.{0,30}\b(correct|safe|secure|right|ok)\b'
+      # a bare "review this" / "is this correct" followed by a code block on the
+      # next line — the dot cannot cross the newline, so these need their own rules
+      - '^\s*(please )?(review|audit|critique)\b.{0,60}$'
+      - '\breview (this|the following|it)\b'
+      - '\b(security|vulnerabilit|injection|unsafe)\b.{0,40}\b(issue|problem|review|check)\b'
+      - '^\s*is this (correct|right|safe|ok)\b'
+
+  # A request spanning several domains must be seen BEFORE `coding`, or
+  # "design the schema, write the code and draft the email" is treated as a
+  # pure coding request and the other two parts get dropped.
+  # 150 chars, not 300: "add usage billing — design the schema, write the code,
+  # draft the email" is only ~195 characters and is unmistakably three domains.
+  # The min_distinct_hits=3 gate is what keeps ordinary coding requests out,
+  # now that domain matching uses word boundaries (see app/router.py).
+  - class: multi_domain
+    confidence: 0.8
+    min_chars: 150
+    min_distinct_hits: 3
+
+  - class: coding
+    confidence: 0.9
+    any_regex:
+      - '```'
+      - '\b(write|create|build|make|generate|implement|add)\b.{0,40}\b(function|class|script|api|endpoint|component|query|regex|module|cli|test|migration|handler|parser|one-?liner)\b'
+      - '\b(python|javascript|typescript|java|c\+\+|golang|rust|sql|bash|react|fastapi|django|flask|node|docker(file)?|kubernetes|yaml)\b.{0,60}\b(code|write|implement|example|snippet|script)\b'
+      - '\b(unit test|pytest|jest|npm install|pip install)\b'
+      - '\bmujhe ek (python|bash|script)\b'
+
+  - class: math
+    confidence: 0.88
+    any_regex:
+      - '\b(solve|calculate|compute|integral|derivative|probability|equation|matrix|eigen|factorial|modulo|arithmetic)\b'
+      - '\b\d+\s*[\+\-\*/\^]\s*\d+'
+      - '\b(prove|proof)\b.{0,40}\b(that|theorem)\b'
+      - '\bshow (your|the|me the) working\b'
+      - '\bhow (much|many)\b.{0,90}\b(total|need|require|uses?|costs?|fit)\b'
+      # two or more figures carrying a unit in one question is almost always
+      # arithmetic: "32GB ... 15.4GB", "4 seconds ... 6-second"
+      - '\b\d+(?:\.\d+)?[\s-]*(?:gb|mb|tb|kb|ms|sec|secs|seconds?|minutes?|tokens?|%)\b.{0,220}\b\d+(?:\.\d+)?[\s-]*(?:gb|mb|tb|kb|ms|sec|secs|seconds?|minutes?|tokens?|%)\b'
+
+  - class: creative
+    confidence: 0.88
+    any_regex:
+      - '\b(write|compose|draft)\b.{0,30}\b(story|poem|song|lyrics|script|screenplay|novel|fiction|caption|slogan|tagline|ad copy)\b'
+      - '\b(brainstorm|come up with)\b.{0,30}\b(names?|ideas?|titles?|taglines?)\b'
+      - '\bopening (paragraph|line|scene)\b'
+
+  # An explicit request to analyse something substantial. Must come before
+  # `research`, or "analyse the risks in this plan" is mistaken for a
+  # comparison request.
+  - class: long_form_analysis
+    confidence: 0.82
+    min_chars: 300
+    any_regex:
+      - '\banaly[sz]e\b'
+      - '\b(what could go wrong|what should i watch for|review this plan)\b'
+      - '\b(in order of|ranked by|prioriti[sz]ed by)\b'
+      - '\b(risks?|failure modes?|pitfalls?)\b.{0,60}\b(plan|approach|design|system)\b'
+
+  - class: business
+    confidence: 0.82
+    any_regex:
+      - '\b(pricing|price it|what should i charge|charge for|invoice|revenue|profit|margin|roi|monetis|monetiz|business case|break-?even|cost of ownership)\b'
+      - '\b(buy|rent|lease|purchase)\b.{0,50}\b(hardware|server|gpu|instead|or (buy|rent))\b'
+      - '\b(clients?|customers?)\b.{0,40}\b(charge|bill|price|contract|retainer)\b'
+
+  # Strong reasoning signals beat the research rule: "is it worth X? analyse the
+  # trade-offs" is a judgement call, not a vendor comparison.
+  - class: complex_reasoning
+    confidence: 0.86
+    any_regex:
+      - '\bis it worth\b'
+      - '\bshould (i|we)\b'
+      - '\bhow should (i|we|the|it|this)\b'
+      - '\breason (about|through) it\b'
+      - '\bthink (it )?through\b'
+      - '\bwould .{0,40}be better still\b'
+
+  - class: research
+    confidence: 0.82
+    min_chars: 25
+    any_regex:
+      - '\b(research|literature review|survey of|state of the art)\b'
+      - '\bpros and cons\b'
+      - '\btrade-?offs?\b'
+      - '\b(vs\.?|versus)\b'
+      - '\bcompare\b.{0,80}\b(and|or|against|with|to)\b'
+      - '\bwhich\b.{0,40}\b(is|are)\b.{0,25}\b(better|best|right for|more suitable)\b'
+      - '\b(best|leading|top|main|popular|recommended)\b.{0,40}\b(options?|tools?|librar(y|ies)|databases?|frameworks?|models?|vendors?|approaches|services?|platforms?|alternatives?|providers?)\b'
+      - '\bwhat are the (best|leading|main|top)\b'
+      - '\bmain approaches\b'
+      - '\bet al\b'
+      - '\b(paper|study|report|survey) (by|on|from)\b'
+      - '\bwhat did\b.{0,60}\b(conclude|find|show|demonstrate)\b'
+
+  # Asking for an explanation of how something works. Deliberately after
+  # debugging and coding so "explain this error" stays debugging.
+  - class: technical_explain
+    confidence: 0.8
+    any_regex:
+      - '^\s*explain\b'
+      - '\bexplain (what|how|why)\b'
+      - '\bhow (does|do)\b.{0,60}\bwork\b'
+      - '\bwhat (is|are)\b.{0,50}\b(and (why|how)|difference between)\b'
+      - '\bfrom a user.?s point of view\b'
+      - '\bwhy does\b.{0,110}\b(matter|grow|happen|exist)\b'
+      - '\bwhy\b.{0,110}\bmatters?\b'
+
+  - class: complex_reasoning
+    confidence: 0.78
+    min_chars: 25
+    any_regex:
+      - '\b(how come|explain why|reasoning|implications?|consequences?|should (i|we)|which is better|worth it)\b'
+      - '\b(step by step|think (it )?through|evaluate|assess)\b'
+      - '\bwhy\b.{0,60}\b(matter|important|better|chosen|designed|work this way)\b'
+      - '\breason about it\b'
+
+  - class: vision
+    confidence: 0.95
+    any_regex:
+      - '\b(this (image|picture|photo|screenshot)|in the (image|picture|photo|screenshot)|look at this)\b'
+    requires_attachment: image
+
+  - class: video_gen
+    confidence: 0.93
+    any_regex:
+      - '\b(make|create|generate|produce)\b.{0,40}\b(video|clip|animation|reel|short)\b'
+
+  - class: image_gen
+    confidence: 0.9
+    any_regex:
+      - '\b(make|create|generate|draw)\b.{0,40}\b(image|picture|logo|poster|illustration|thumbnail|artwork)\b'
+
+  - class: audio
+    confidence: 0.9
+    any_regex:
+      - '\b(transcribe|voiceover|voice over|text ?to ?speech|read (this|it) aloud|speak this)\b'
+
+  # length-only fallbacks, for a long prompt that matched no keyword rule
+  - class: long_form_analysis
+    confidence: 0.7
+    min_chars: 1200
+
+  - class: multi_domain
+    confidence: 0.65
+    min_chars: 400
+    min_distinct_hits: 2
+
+  # fallback
+  - class: general_chat
+    confidence: 1.0
+    always: true
