@@ -1,0 +1,12 @@
+# BOSS AI MODEL V8 — Build By Ali Raja
+.env
+venv/
+logs/
+data/
+backups/
+requirements.lock.txt
+__pycache__/
+*.py[cod]
+.pytest_cache/
+eval/results.json
+eval/report.md

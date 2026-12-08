@@ -1,0 +1,42 @@
+# BOSS AI MODEL V8 — Collective Intelligence Engine
+# Build By Ali Raja
+#
+# Pinned to compatible ranges rather than exact versions, so the installer can
+# resolve against whatever Python the server has (3.10+). The installer writes
+# a frozen requirements.lock.txt after a successful install.
+
+# --- web / api ---
+fastapi>=0.115,<1.0
+uvicorn[standard]>=0.30,<1.0
+httpx>=0.27,<1.0
+sse-starlette>=2.1,<3.0
+python-multipart>=0.0.9
+
+# --- config / validation ---
+pydantic>=2.7,<3.0
+pydantic-settings>=2.3,<3.0
+PyYAML>=6.0,<7.0
+
+# --- reading PDFs attached in chat (pure Python, small) ---
+pypdf>=4.0,<7.0
+
+# --- system / gpu monitoring ---
+# nvidia-ml-py is the official NVML binding. The app degrades gracefully if the
+# GPU or the library is absent, so this is not a hard requirement at runtime.
+nvidia-ml-py>=12.555
+psutil>=5.9,<8.0
+
+# --- metrics ---
+prometheus-client>=0.20,<1.0
+
+# --- optional: redis for the queue and cache -------------------------------
+# The app falls back to an in-process queue and cache when Redis is not
+# reachable, so this stays optional. Install it for multi-worker setups.
+redis>=5.0,<7.0
+
+# --- testing (dev only; installer skips these unless --dev) ---
+pytest>=8.0,<9.0
+pytest-asyncio>=0.23,<1.0
+
+# --- Hugging Face model discovery and snapshot downloads ---
+huggingface_hub>=0.27,<2.0
