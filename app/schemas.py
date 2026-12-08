@@ -1,6 +1,6 @@
 """
-BOSS AI MODEL V8 — request/response schemas
-Build By Ali Raja
+BOSS AI MODEL V2 — request/response schemas
+Build By @Ali
 
 Every value that crosses the API boundary is validated here. Nothing downstream
 trusts raw user input.
@@ -332,7 +332,7 @@ class JobInfo(BaseModel):
 class HealthResponse(BaseModel):
     status: Literal["ok", "degraded", "error"]
     version: str
-    build_by: str = "Ali Raja"
+    build_by: str = "@Ali"
     uptime_s: float
     # So a caller can tell WHOSE engine answered. start.sh needs this: without
     # it, a child that failed to bind the port looks successful because a

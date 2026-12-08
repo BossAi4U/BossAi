@@ -1,6 +1,6 @@
 """
-BOSS AI MODEL V8 — agent workspace
-Build By Ali Raja
+BOSS AI MODEL V2 — agent workspace
+Build By @Ali
 
 Section 25.7. One directory per job. Every file the agent writes lands here and
 nowhere else, and the finished work is packaged as a zip the user can download.

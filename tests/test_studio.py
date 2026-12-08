@@ -291,6 +291,266 @@ def _planned_story(st, cid):
     return asyncio.run(go())
 
 
+def test_video_studio_14b_workflow_matches_the_best_quality_models():
+    """Video Studio's "Wan 2.2 14B · Best" uses the files Story Studio's add-on installs."""
+    from app.multimodal.media import VideoAdapter
+    path = ROOT / "config" / "workflows" / "wan22-video-i2v-14b-best.json"
+    wf = json.loads(path.read_text("utf-8"))
+    params = VideoAdapter.build_params(None, {"prompt": "a kite", "width": 1280, "height": 704,
+                                              "frames": 81, "image": "start.png", "seed": 7})
+    filled, missing = ComfyUIClient.fill(wf, params)
+    assert missing == [] and wfs.links_ok(filled)
+    ref = wfs.wan14b_i2v("p", "n", "i", width=1280, height=704)
+    def files(w):
+        return {v for n in w.values() for k, v in n["inputs"].items()
+                if k in ("unet_name", "lora_name", "vae_name", "clip_name")}
+    assert files(filled) == files(ref) and len(files(ref)) == 6
+    assert filled["11"]["inputs"]["image"] == "start.png" and filled["12"]["inputs"]["length"] == 81
+    # Auto never picks it: the 5B pair stays the default, with or without a photo
+    adapter = VideoAdapter.__new__(VideoAdapter)
+    adapter.comfy = SimpleNamespace(list_workflows=lambda: {
+        "wan22-video-t2v": 1, "wan22-video-i2v": 1, "wan22-video-i2v-14b-best": 1})
+    assert adapter.pick_workflow({"image": "x.png"}) == "wan22-video-i2v"
+    assert adapter.pick_workflow({}) == "wan22-video-t2v"
+    assert adapter.pick_workflow({"workflow": "wan22-video-i2v-14b-best"}) == "wan22-video-i2v-14b-best"
+
+
+def test_ltx25_workflows_fill_and_use_exactly_the_files_ltx_sh_installs():
+    import re
+    from app.multimodal.media import VideoAdapter
+    installs = set(re.findall(r"\|[a-z_]+/([^|]+\.safetensors)\|", (ROOT / "ltx.sh").read_text("utf-8")))
+    assert len(installs) == 5
+    for kind in ("t2v", "i2v"):
+        wf = json.loads((ROOT / "config" / "workflows" / f"ltx25-video-{kind}.json").read_text("utf-8"))
+        req = {"prompt": "a kite over a city", "width": 1280, "height": 704, "frames": 121, "seed": 3}
+        if kind == "i2v":
+            req["image"] = "start.png"
+        filled, missing = ComfyUIClient.fill(wf, VideoAdapter.build_params(None, req))
+        assert missing == [] and wfs.links_ok(filled), kind
+        used = {v for n in filled.values() for k, v in n["inputs"].items()
+                if k in ("unet_name", "clip_name", "vae_name", "model_name")}
+        assert used == installs, kind
+        latent = next(n for n in filled.values() if n["class_type"] == "EmptyLTXVLatentVideo")["inputs"]
+        # rendered at half size, then the x2 upscaler: 1280x704 out; 121 = 8n+1 frames
+        assert (latent["width"], latent["height"], latent["length"]) == (640, 352, 121)
+        assert any(n["class_type"] == "LTXVLatentUpsampler" for n in filled.values())
+        save = next(n for n in filled.values() if n["class_type"] == "CreateVideo")["inputs"]
+        assert save["audio"][0] in filled and save["fps"] == 24          # the clip has its sound
+        if kind == "i2v":
+            assert next(n for n in filled.values() if n["class_type"] == "LoadImage")["inputs"]["image"] == "start.png"
+
+
+def test_auto_still_means_wan_5b_with_more_video_models_installed():
+    from app.multimodal.media import VideoAdapter
+    adapter = VideoAdapter.__new__(VideoAdapter)
+    adapter.comfy = SimpleNamespace(list_workflows=lambda: dict.fromkeys([
+        "ltx25-video-i2v", "ltx25-video-t2v", "wan22-video-i2v", "wan22-video-i2v-14b-best", "wan22-video-t2v"], 1))
+    assert adapter.pick_workflow({}) == "wan22-video-t2v"
+    assert adapter.pick_workflow({"image": "x.png"}) == "wan22-video-i2v"
+    assert adapter.pick_workflow({"workflow": "ltx25-video-t2v"}) == "ltx25-video-t2v"
+
+
+def test_video_models_group_text_and_photo_workflows_per_model():
+    from app.main import _video_family
+    assert _video_family("ltx25-video-t2v") == _video_family("ltx25-video-i2v") == "ltx25-video"
+    assert _video_family("wan22-video-i2v-14b-best") == "wan22-video-14b-best"
+    assert _video_family("my-own-model") == "my-own-model"
+
+
+# --- Wan 2.2 S2V (photo + voice) and Animate (photo + motion video) ---------
+
+def _talk(name, req, script):
+    import re
+    from app.multimodal.media import VideoAdapter
+    wf = json.loads((ROOT / "config" / "workflows" / f"{name}.json").read_text("utf-8"))
+    params = VideoAdapter.build_params(None, req)
+    filled, missing = ComfyUIClient.fill(wf, params)
+    assert missing == [], missing
+    out = VideoAdapter.prepare(None, filled, params, req)
+    assert wfs.links_ok(out), name
+    installs = set(re.findall(r"\|[a-z_]+/([^|]+\.safetensors)\|", (ROOT / script).read_text("utf-8")))
+    used = {v for n in out.values() for k, v in n["inputs"].items()
+            if k in ("unet_name", "vae_name", "lora_name", "audio_encoder_name")
+            or (k == "clip_name" and n["class_type"] == "CLIPVisionLoader")}
+    assert used == installs, (name, used ^ installs)      # the text encoder comes with Video Studio
+    return out
+
+
+def _of(wf, cls):
+    return {k: n for k, n in wf.items() if n["class_type"] == cls}
+
+
+def test_talk_passes_cover_the_voice_or_the_motion_video():
+    from app.multimodal.media import TALK_MAX_PASSES, talk_passes
+    assert talk_passes(None) == talk_passes(0) == talk_passes("x") == 1
+    assert talk_passes(4.8) == 1                     # 77 frames at 16 fps
+    assert talk_passes(5) == 2 and talk_passes(9.6) == 2 and talk_passes(9.7) == 3
+    assert talk_passes(9.6, overlap=5) == 3          # later passes re-use 5 frames
+    assert talk_passes(600) == TALK_MAX_PASSES
+
+
+def test_s2v_workflow_grows_with_the_voice_and_keeps_its_sound():
+    req = {"prompt": "a man talks", "width": 1280, "height": 704, "seed": 7,
+           "image": "face.png", "audio": "voice.mp3", "audio_seconds": 12}
+    wf = _talk("wan22-video-s2v-14b", req, "s2v.sh")
+    ext = _of(wf, "WanSoundImageToVideoExtend")
+    assert len(ext) == 2                              # 12 s = first pass + 2 more
+    seeds = sorted(n["inputs"]["seed"] for n in _of(wf, "KSampler").values())
+    assert seeds == [7, 8, 9]                         # every pass its own seed
+    first = _of(wf, "WanSoundImageToVideo")["93"]["inputs"]
+    assert (first["width"], first["height"]) == (832, 448)   # ~640x640 worth, same shape
+    # each pass continues from everything made so far; the decode reads the last
+    cats = _of(wf, "LatentConcat")
+    last = max(k for k in cats if k not in ("95",))
+    assert wf["94"]["inputs"]["samples"] == [last, 0] and wf["95"]["inputs"]["samples2"] == [last, 0]
+    for k, n in ext.items():
+        prev = n["inputs"]["video_latent"][0]
+        assert prev == "3" or wf[prev]["class_type"] == "LatentConcat"
+    assert wf["58"]["inputs"]["audio"] == "voice.mp3" and wf["82"]["inputs"]["audio"] == ["58", 0]
+    # a short voice: the first pass alone, nothing dangling
+    short = _talk("wan22-video-s2v-14b", {**req, "audio_seconds": 3}, "s2v.sh")
+    assert not _of(short, "WanSoundImageToVideoExtend") and short["94"]["inputs"]["samples"] == ["3", 0]
+
+
+def test_animate_workflow_follows_the_motion_video_pass_by_pass():
+    req = {"prompt": "she dances", "width": 704, "height": 1280, "seed": 1,
+           "image": "girl.png", "motion": "dance.mp4", "motion_seconds": 13}
+    wf = _talk("wan22-video-animate-14b", req, "animate.sh")
+    anims = _of(wf, "WanAnimateToVideo")
+    assert len(anims) == 3                            # 13 s with 5 frames of overlap
+    for k, n in anims.items():
+        i = n["inputs"]
+        assert i["reference_image"] == ["10", 0] and i["pose_video"] == ["101", 0]
+        if k != "62":                                 # later passes continue the moves
+            assert wf[i["video_frame_offset"][0]]["class_type"] == "WanAnimateToVideo"
+            assert i["video_frame_offset"][1] == 5 and i["continue_motion"][0] in wf
+    joins = _of(wf, "ImageBatch")
+    assert len(joins) == 2 and wf["15"]["inputs"]["images"][0] in joins
+    assert wf["145"]["inputs"]["file"] == "dance.mp4" and wf["15"]["inputs"]["audio"] == ["23", 1]
+    one = _talk("wan22-video-animate-14b", {**req, "motion_seconds": 2}, "animate.sh")
+    assert len(_of(one, "WanAnimateToVideo")) == 1 and one["15"]["inputs"]["images"] == ["230", 0]
+
+
+def test_typed_words_become_the_urdu_voice_before_the_talking_video(tmp_path):
+    from app.engine import Engine
+    wav = tmp_path / "talk-1.wav"
+    wav.write_bytes(b"RIFF")
+    said = []
+
+    async def speak(text):
+        said.append(text)
+        return wav, 6.5
+
+    async def upload_media(data, name, kind):
+        return f"boss-{kind}-{name}"
+
+    fake = SimpleNamespace(studio=SimpleNamespace(speak=speak),
+                           comfy=SimpleNamespace(upload_media=upload_media))
+    job = SimpleNamespace(payload={"speech_text": " سلام دوستو ", "workflow": "wan22-video-s2v-14b"},
+                          set_progress=lambda p, m: None)
+    asyncio.run(Engine._talk_voice(fake, job))
+    assert said == ["سلام دوستو"]
+    assert job.payload["audio"] == "boss-audio-talk-1.wav" and job.payload["audio_seconds"] == 6.5
+    # an uploaded voice file wins over typed words; nothing typed: nothing to do
+    for p in ({"speech_text": "x", "audio": "mine.mp3"}, {"prompt": "a car"}):
+        job = SimpleNamespace(payload=dict(p), set_progress=lambda *_: None)
+        asyncio.run(Engine._talk_voice(fake, job))
+        assert job.payload.get("audio") == p.get("audio")
+    assert said == ["سلام دوستو"]
+
+
+def test_talking_models_are_never_auto_and_say_what_they_need():
+    from app.multimodal.base import CapabilityUnavailable
+    from app.multimodal.media import VideoAdapter
+    adapter = VideoAdapter.__new__(VideoAdapter)
+    adapter.comfy = SimpleNamespace(list_workflows=lambda: dict.fromkeys([
+        "wan22-video-animate-14b", "wan22-video-s2v-14b", "wan22-video-i2v", "wan22-video-t2v"], 1))
+    assert adapter.pick_workflow({}) == "wan22-video-t2v"
+    assert adapter.pick_workflow({"image": "x.png"}) == "wan22-video-i2v"
+    with pytest.raises(CapabilityUnavailable, match="voice"):
+        adapter.pick_workflow({"workflow": "wan22-video-s2v-14b", "image": "x.png"})
+    with pytest.raises(CapabilityUnavailable, match="photo"):
+        adapter.pick_workflow({"workflow": "wan22-video-animate-14b", "motion": "m.mp4"})
+    assert adapter.pick_workflow({"workflow": "wan22-video-s2v-14b", "image": "x.png",
+                                  "audio": "v.wav"}) == "wan22-video-s2v-14b"
+
+
+def test_auto_render_writes_renders_and_joins_without_a_click(gpu):
+    """Video Studio's 1-20 min lengths: one request, a finished film at the end."""
+    st, cid, log = gpu
+
+    async def go():
+        s = await st.create_story(title="Long one", idea="Ali flies a kite", minutes=0.5,
+                                  style="realistic", auto_render=True)
+        await st.tasks[f"s:{s['id']}"]
+        return st.stories.get(s["id"])
+    done = asyncio.run(go())
+    assert done["status"] == "done", done.get("error")
+    assert done["auto_render"] is True and done["render_stage"] == "all"
+    assert [label for label, _ in log.rendered].count("keyframe") == 4
+    assert list((st.media_dir / "stories").glob("*.mp4"))
+
+
+def test_auto_render_stops_at_planned_with_a_reason_when_it_cannot_start(gpu):
+    st, cid, log = gpu
+    st.spy.unlink()                                          # the Urdu voice is missing
+
+    async def go():
+        s = await st.create_story(title="x", idea="Ali flies a kite", minutes=0.5, auto_render=True)
+        await st.tasks[f"s:{s['id']}"]
+        return st.stories.get(s["id"])
+    s = asyncio.run(go())
+    assert s["status"] == "planned" and len(s["scenes"]) == 4
+    assert "could not start by itself" in s["message"] and "Urdu voice" in s["message"]
+    assert log.rendered == []
+
+
+def test_auto_render_waits_for_the_video_engine_instead_of_stopping(gpu, monkeypatch):
+    st, cid, log = gpu
+    monkeypatch.setattr(studio_mod, "RESUME_POLL_S", 0.01)
+    real_up, up = st.setup.engine_up, {"on": False}
+
+    async def engine_up():
+        return up["on"] and await real_up()
+    st.setup.engine_up = engine_up                           # the engine is off (or still starting)
+
+    async def go():
+        s = await st.create_story(title="x", idea="Ali flies a kite", minutes=0.5, auto_render=True)
+        await st.tasks[f"s:{s['id']}"]
+        waiting = dict(st.stories.get(s["id"]))
+        up["on"] = True                                      # now it is running
+        await st._resume_task
+        if (t := st.tasks.get(f"s:{s['id']}")) is not None:
+            await t
+        return waiting, st.stories.get(s["id"])
+    waiting, done = asyncio.run(go())
+    assert waiting["status"] == "paused" and waiting["auto_resume"] is True
+    assert "starts by itself" in waiting["message"]
+    assert done["status"] == "done", done.get("error")
+
+
+def test_a_restart_while_writing_a_long_film_writes_it_again(gpu):
+    st, cid, log = gpu
+    sid = _planned_story(st, cid)
+    rec = st.stories.get(sid)
+    rec.update(status="planning", scenes=[], auto_render=True)   # died while writing
+    st.stories.save(rec)
+    plain = dict(rec, id="abcdef0123", auto_render=False)        # an ordinary story
+    st.stories.save(plain)
+
+    st._recover()
+    assert st._replan == [sid]
+    assert st.stories.get("abcdef0123")["status"] == "failed"
+
+    async def go():
+        st.start_auto_resume()
+        await st.tasks[f"s:{sid}"]
+    asyncio.run(go())
+    done = st.stories.get(sid)
+    assert done["status"] == "done", done.get("error")
+    assert len(done["scenes"]) == 4
+
+
 def test_a_restart_continues_the_story_by_itself(gpu):
     st, cid, log = gpu
     sid = _planned_story(st, cid)
@@ -537,3 +797,16 @@ def test_studio_endpoints_refuse_cleanly_before_setup(api):
     assert d["best"]["installed"] is False
     assert client.get("/v1/studio/file", params={"path": "../../.env"}, headers=KEY).status_code == 404
     assert client.get("/v1/studio/stories/zzz", headers=KEY).status_code == 404
+
+
+def test_video_studio_lists_the_talking_models_with_what_they_need(api):
+    from app.main import _video_models
+    ms = {m["id"]: m for m in _video_models(
+        ["wan22-video-s2v-14b", "wan22-video-animate-14b", "ltx25-video-t2v", "ltx25-video-i2v"])}
+    s2v, anim = ms["wan22-video-s2v-14b"], ms["wan22-video-animate-14b"]
+    # always from a photo: the dashboard asks for one, and sends this workflow
+    assert (s2v["needs"], s2v["t2v"], s2v["i2v"], s2v["addon"]) == ("voice", None, "wan22-video-s2v-14b", "s2v")
+    assert (anim["needs"], anim["t2v"], anim["i2v"], anim["addon"]) == ("motion", None, "wan22-video-animate-14b", "animate")
+    assert s2v["installed"] is False and anim["installed"] is False and ms["ltx25-video"]["needs"] is None
+    client, _, _ = api
+    assert client.post("/v1/video/addons/nope/setup", headers=KEY).status_code == 404

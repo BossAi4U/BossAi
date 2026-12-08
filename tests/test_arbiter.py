@@ -154,6 +154,50 @@ async def test_vram_budget_enforced_with_reserve():
 
 
 @pytest.mark.asyncio
+async def test_chat_that_does_not_fit_frees_cached_vram_and_then_runs():
+    """
+    The real failure: 24 GB card, the idle video engine (--highvram) caches
+    7.9 GB, an 18 GB chat model waited until it timed out. Now the arbiter asks
+    for the cache to be freed, keeping the models leases are using.
+    """
+    probe = FakeProbe(total_mb=24467, used_mb=7942)
+    a = await _arbiter(cfg(admission_timeout_s=2.0), probe)
+    calls = []
+
+    async def reclaim(keep):
+        calls.append(set(keep))
+        probe.used_mb = 600                       # the video engine let go
+    a.reclaim = reclaim
+    try:
+        busy = await a.acquire(vram_mb=500, model="small")      # a chat already running
+        l = await a.acquire(vram_mb=18321, model="qwen:27b")
+        assert calls == [{"small", "qwen:27b"}]
+        await a.release(l)
+        await a.release(busy)
+    finally:
+        await a.stop()
+
+
+@pytest.mark.asyncio
+async def test_no_reclaim_while_a_video_really_uses_the_gpu():
+    probe = FakeProbe(total_mb=24467, used_mb=20000)
+    a = await _arbiter(cfg(admission_timeout_s=0.3), probe)
+    calls = []
+
+    async def reclaim(keep):
+        calls.append(keep)
+    a.reclaim = reclaim
+    try:
+        video = await a.acquire(vram_mb=20000, lease_type=LeaseType.EXCLUSIVE, model="comfyui:wan")
+        with pytest.raises(GpuBusyError):
+            await a.acquire(vram_mb=18000, model="qwen:27b")
+        assert calls == []
+        await a.release(video)
+    finally:
+        await a.stop()
+
+
+@pytest.mark.asyncio
 async def test_committed_vram_counts_before_model_loads():
     """
     The bug this guards against: NVML still reports the old `used` because the

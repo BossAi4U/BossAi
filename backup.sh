@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#  BOSS AI MODEL V8 — backup.sh       Build By Ali Raja
+#  BOSS AI MODEL V2 — backup.sh       Build By @Ali
 #  Backs up config, .env, data and measurements. NEVER touches Ollama models.
 #  Usage: bash backup.sh [--out DIR] [--keep N]
 . "$(dirname "${BASH_SOURCE[0]}")/_common.sh"

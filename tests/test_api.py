@@ -69,7 +69,7 @@ def test_health_is_open_and_reports_the_truth(api):
     r = client.get("/health")
     assert r.status_code == 200
     d = r.json()
-    assert d["build_by"] == "Ali Raja"
+    assert d["build_by"] == "@Ali"
     assert d["status"] in ("ok", "degraded")
     assert d["checks"]["ollama"]["reachable"] is True
     assert d["checks"]["ollama"]["model_count"] == len(state.models)
@@ -495,7 +495,7 @@ def test_agent_mode_falls_through_for_a_question(api):
 def test_collective_status_lists_mode_availability(api):
     client, _, _ = api
     d = client.get("/v1/collective/status", headers=KEY).json()
-    assert d["build_by"] == "Ali Raja"
+    assert d["build_by"] == "@Ali"
     assert d["modes_available"]["collective"] is True
     assert d["modes_available"]["agent"] is False
 
@@ -503,7 +503,7 @@ def test_collective_status_lists_mode_availability(api):
 def test_metrics_json_has_real_host_numbers(api):
     client, _, _ = api
     d = client.get("/v1/metrics", headers=KEY).json()
-    assert d["build_by"] == "Ali Raja"
+    assert d["build_by"] == "@Ali"
     assert d["uptime_s"] >= 0
     assert "host" in d
     if "error" not in d["host"]:

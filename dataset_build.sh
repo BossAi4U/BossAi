@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#  BOSS AI MODEL V8 — dataset_build.sh   Build By Ali Raja
+#  BOSS AI MODEL V2 — dataset_build.sh   Build By @Ali
 #  Builds the Track B training set from the interaction log.
 #  Usage: bash dataset_build.sh [--write] [--out DIR]
 . "$(dirname "${BASH_SOURCE[0]}")/_common.sh"

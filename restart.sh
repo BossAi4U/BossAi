@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#  BOSS AI MODEL V8 — restart.sh      Build By Ali Raja
+#  BOSS AI MODEL V2 — restart.sh      Build By @Ali
 #  Restarts the engine, makes sure the Cloudflare tunnel is up, and prints the
 #  dashboard address — so you never have to hunt for the URL after an update.
 #  Usage: bash restart.sh [--new-url]   (--new-url also restarts the tunnel)

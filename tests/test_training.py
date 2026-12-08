@@ -43,7 +43,7 @@ from app.training.logger import TrainingLogger, scrub  # noqa: E402
     ("AKIAIOSFODNN7EXAMPLE is the id", "[REDACTED_AWS_KEY]"),
     ("BOSS_API_KEYS=boss-supersecretvalue", "[REDACTED]"),
     ("Authorization: Bearer abcdefghijklmnop123", "[REDACTED]"),
-    ("email me at ali.raja@example.com", "[EMAIL]"),
+    ("email me at ali@example.com", "[EMAIL]"),
     ("AIzaSyA1234567890abcdefghijk", "[REDACTED_GOOGLE_KEY]"),
 ])
 def test_scrub_removes_secrets_and_pii(secret, marker):
@@ -356,7 +356,7 @@ def test_dataset_files_are_written_in_chat_format(tmp_path):
     assert "source" in first["meta"]
 
     saved = json.loads((out / "report.json").read_text())
-    assert saved["build_by"] == "Ali Raja"
+    assert saved["build_by"] == "@Ali"
     assert saved["promoted"] == report.promoted
 
 

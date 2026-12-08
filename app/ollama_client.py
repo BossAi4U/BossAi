@@ -1,6 +1,6 @@
 """
-BOSS AI MODEL V8 — Ollama client
-Build By Ali Raja
+BOSS AI MODEL V2 — Ollama client
+Build By @Ali
 
 Async client over the real Ollama HTTP API. Nothing here assumes a port, a
 model, or an API shape beyond what Ollama documents; `discover_base_url`

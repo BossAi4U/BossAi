@@ -1,6 +1,6 @@
 """
-BOSS AI MODEL V8 — AI debate mode
-Build By Ali Raja
+BOSS AI MODEL V2 — AI debate mode
+Build By @Ali
 
 Section 9. Optional, OFF by default.
 

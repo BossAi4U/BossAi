@@ -1,6 +1,6 @@
 """
-BOSS AI MODEL V8 — agent tool registry
-Build By Ali Raja
+BOSS AI MODEL V2 — agent tool registry
+Build By @Ali
 
 Section 25.3. Every tool the agent can call, with a JSON schema, a risk level,
 and whether it needs the GPU exclusively.

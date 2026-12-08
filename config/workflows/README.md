@@ -1,6 +1,6 @@
 # ComfyUI workflows go here
 
-**Build By Ali Raja**
+**Build By @Ali**
 
 This directory is empty on purpose. A ComfyUI workflow depends entirely on which
 custom nodes and checkpoints **you** have installed, so one cannot be shipped or

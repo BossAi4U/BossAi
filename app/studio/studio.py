@@ -1,6 +1,6 @@
 """
-BOSS AI MODEL V8 — Character Studio + Story Studio
-Build By Ali Raja
+BOSS AI MODEL V2 — Character Studio + Story Studio
+Build By @Ali
 
 Character Studio
   1. pictures   SDXL draws 4 candidates from the user's description
@@ -34,6 +34,7 @@ import random
 import re
 import shutil
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -154,6 +155,7 @@ class Studio:
         self._pause: set[str] = set()
         self._resume: list[str] = []          # stories a restart stopped, continued by themselves
         self._resume_task: asyncio.Task | None = None
+        self._replan: list[str] = []          # long films whose scenes a restart cut off
         self._recover()
 
     # ── infrastructure ───────────────────────────────────────────────────
@@ -166,7 +168,13 @@ class Studio:
                          message="interrupted by a restart — press the button again")
                 self.chars.save(c)
         for s in self.stories.all():
-            if s.get("status") in ("planning",):
+            if s.get("status") in ("planning",) and s.get("auto_render"):
+                # a long Video Studio film: nobody is waiting at the screen to
+                # press anything, so the scenes are simply written again
+                s.update(message="stopped by a restart — writing the scenes again…")
+                self.stories.save(s)
+                self._replan.append(s["id"])
+            elif s.get("status") in ("planning",):
                 s.update(status="failed", error="planning was interrupted by a restart")
                 self.stories.save(s)
             elif s.get("status") in ("rendering", "assembling"):
@@ -182,21 +190,27 @@ class Studio:
     # ── continue after a restart ─────────────────────────────────────────
 
     def start_auto_resume(self) -> None:
-        """Called once at engine start-up, from inside the running event loop."""
-        if self._resume and self._resume_task is None:
+        """Called at engine start-up (inside the running event loop), and again
+        whenever a long film is waiting for the video engine."""
+        while self._replan:
+            sid = self._replan.pop(0)
+            self._spawn(f"s:{sid}", self._plan(sid), self._story_fail(sid, "failed"))
+        if self._resume and (self._resume_task is None or self._resume_task.done()):
             self._resume_task = asyncio.create_task(self._auto_resume(), name="studio-auto-resume")
 
     def stop_auto_resume(self) -> None:
         if self._resume_task is not None and not self._resume_task.done():
             self._resume_task.cancel()
 
-    async def _auto_resume(self, wait_s: float = RESUME_WAIT_S, poll_s: float = RESUME_POLL_S) -> None:
+    async def _auto_resume(self, wait_s: float | None = None, poll_s: float | None = None) -> None:
         """
         After a reboot ComfyUI takes a few minutes to come up (boot.sh and the
         watchdog start it). Wait for it, then continue every story a restart
         stopped, in order; they run one at a time behind the GPU lock. If the
         engine is not back within wait_s, say so and leave Continue to the user.
         """
+        wait_s = RESUME_WAIT_S if wait_s is None else wait_s
+        poll_s = RESUME_POLL_S if poll_s is None else poll_s
         deadline = time.monotonic() + wait_s
         while self._resume:
             try:
@@ -654,7 +668,9 @@ class Studio:
                            characters: list[str] | None = None, minutes: float = 2,
                            style: str = "cartoon", shape: str = "landscape",
                            quality: str = "standard", render: str = "smart",
-                           motion: str = "all") -> dict[str, Any]:
+                           motion: str = "all", auto_render: bool = False) -> dict[str, Any]:
+        """auto_render: once the scenes are written, make the whole film by
+        itself (Video Studio's long lengths) instead of stopping for a check."""
         title = " ".join((title or "").split())[:80] or "My story"
         idea, script = (idea or "").strip()[:4000], (script or "").strip()[:60000]
         if not idea and not script:
@@ -674,6 +690,7 @@ class Studio:
             "quality": quality if quality in QUALITY_STEPS else "standard",
             "render": render if render in RENDERS else "smart",
             "motion": motion if motion in MOTIONS else "all",
+            "auto_render": bool(auto_render),
             "status": "planning", "message": "writing the scenes…", "error": None,
             "progress": 0, "scenes": [], "final": None, "srt": None, "created_at": time.time(),
         }
@@ -735,6 +752,29 @@ class Studio:
             s.update(scenes=scenes, status="planned", error=None,
                      message="check the scenes, change anything you like, then make the pictures")
             self.stories.save(s)
+        # outside the lock: _render_story takes it again
+        if s.get("auto_render"):
+            try:
+                await self._render_checks(s, "all")
+            except (RuntimeError, ValueError) as e:
+                try:
+                    await self._require()
+                except RuntimeError:
+                    # only the video engine is missing (off, or still starting):
+                    # wait for it, like after a restart, instead of stopping here
+                    s.update(status="paused", auto_resume=True, render_stage="all",
+                             message="the scenes are written — the video starts by itself as soon "
+                                     "as the video engine is running")
+                    self.stories.save(s)
+                    if sid not in self._resume:
+                        self._resume.append(sid)
+                    self.start_auto_resume()
+                    return
+                s.update(message=f"the scenes are written, but the video could not start by itself: {e}")
+                self.stories.save(s)
+                return
+            self._mark_rendering(s, "all")
+            await self._render_story(sid, "all")
 
     async def _ask_list(self, messages: list[dict[str, str]]) -> list[Any]:
         last_err: Exception | None = None
@@ -803,9 +843,14 @@ class Studio:
     async def render_story(self, sid: str, stage: str = "all") -> None:
         """stage "pictures": voices + every scene's picture, then stop for a check.
         stage "all": whatever is missing, through to the finished film."""
-        if stage not in ("all", "pictures"):
+        s = self.stories.get(sid) if stage in ("all", "pictures") else None
+        await self._render_checks(s, stage)
+        self._mark_rendering(s, stage)
+        self._spawn(f"s:{sid}", self._render_story(sid, stage), self._story_fail(sid, "failed"))
+
+    async def _render_checks(self, s: dict[str, Any] | None, stage: str) -> None:
+        if stage not in ("all", "pictures") or s is None:
             raise ValueError("stage must be 'all' or 'pictures'")
-        s = self.stories.get(sid)
         if not s.get("scenes"):
             raise ValueError("this story has no scenes yet")
         await self._require()
@@ -816,12 +861,13 @@ class Studio:
         if s.get("render") == "best" and not self.best.installed:
             raise RuntimeError("Best quality is not installed yet — press Add Best quality on the "
                                "Story Studio page (or choose Fast HD for this story)")
-        self._pause.discard(sid)
+
+    def _mark_rendering(self, s: dict[str, Any], stage: str) -> None:
+        self._pause.discard(s["id"])
         # render_stage lets a restart continue the same kind of run
         s.update(status="rendering", error=None, message="waiting for the GPU…",
                  render_stage=stage, auto_resume=False)
         self.stories.save(s)
-        self._spawn(f"s:{sid}", self._render_story(sid, stage), self._story_fail(sid, "failed"))
 
     def pause_story(self, sid: str) -> None:
         self.stories.get(sid)
@@ -870,19 +916,7 @@ class Studio:
         self._story_msg(sid, f"recording the Urdu voice for {len(jobs)} scene(s)…")
         d.mkdir(parents=True, exist_ok=True)
         jf = self.stories.dir(sid) / "tts_jobs.json"
-        jf.write_text(json.dumps(jobs, ensure_ascii=False), "utf-8")
-        env = {**os.environ, "HF_HOME": str(self.base / "studio" / "hf"), "PYTHONUNBUFFERED": "1"}
-        proc = await asyncio.create_subprocess_exec(
-            str(self.spy), str(self.base / "tools" / "urdu_tts.py"), "--jobs", str(jf),
-            env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-        out, err = await proc.communicate()
-        results = {}
-        for line in out.decode("utf-8", "replace").splitlines():
-            try:
-                r = json.loads(line)
-                results[r["out"]] = r
-            except (json.JSONDecodeError, KeyError):
-                continue
+        results, err = await self._urdu_tts(jobs, jf)
         s = self.stories.get(sid)
         bad = 0
         for x in s["scenes"]:
@@ -899,6 +933,42 @@ class Studio:
             raise RuntimeError("the Urdu voice failed: " + " ".join(tail))
         if bad:
             log.warning("story %s: %d scene voice(s) failed", sid, bad)
+
+    async def _urdu_tts(self, jobs: list[dict], jf: Path) -> tuple[dict, bytes]:
+        """Run tools/urdu_tts.py (MMS-TTS) on [{text, out}]; {out: result}."""
+        jf.write_text(json.dumps(jobs, ensure_ascii=False), "utf-8")
+        env = {**os.environ, "HF_HOME": str(self.base / "studio" / "hf"), "PYTHONUNBUFFERED": "1"}
+        proc = await asyncio.create_subprocess_exec(
+            str(self.spy), str(self.base / "tools" / "urdu_tts.py"), "--jobs", str(jf),
+            env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        out, err = await proc.communicate()
+        results = {}
+        for line in out.decode("utf-8", "replace").splitlines():
+            try:
+                r = json.loads(line)
+                results[r["out"]] = r
+            except (json.JSONDecodeError, KeyError):
+                continue
+        return results, err
+
+    async def speak(self, text: str) -> tuple[Path, float]:
+        """
+        One Urdu voice file for Video Studio's talking video (Wan 2.2 S2V):
+        the same voice Story Studio narrates with. Returns (wav, seconds).
+        """
+        if not Path(self.spy).exists():
+            raise RuntimeError("the Urdu voice is part of Story Studio — press Setup in "
+                               "Story Studio once, or upload a voice file instead")
+        d = self.base / "studio" / "talk"
+        d.mkdir(parents=True, exist_ok=True)
+        out = d / f"talk-{uuid.uuid4().hex[:10]}.wav"
+        results, err = await self._urdu_tts([{"text": text, "out": str(out)}],
+                                            d / f"{out.stem}.json")
+        r = results.get(str(out)) or {}
+        if "seconds" not in r or not out.exists():
+            tail = " ".join(err.decode("utf-8", "replace").strip().splitlines()[-3:])
+            raise RuntimeError(f"the Urdu voice failed: {r.get('error') or tail or 'no output'}")
+        return out, float(r["seconds"])
 
     # ── rendering steps ──────────────────────────────────────────────────
 

@@ -1,6 +1,6 @@
 """
-BOSS AI MODEL V8 — model registry
-Build By Ali Raja
+BOSS AI MODEL V2 — model registry
+Build By @Ali
 
 Section 4. Discovers what is ACTUALLY installed, works out what each model is
 good for, estimates its VRAM footprint, and replaces that estimate with a

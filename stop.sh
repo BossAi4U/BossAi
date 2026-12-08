@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#  BOSS AI MODEL V8 — stop.sh         Build By Ali Raja
+#  BOSS AI MODEL V2 — stop.sh         Build By @Ali
 . "$(dirname "${BASH_SOURCE[0]}")/_common.sh"
 
 brand

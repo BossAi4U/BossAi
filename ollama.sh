@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#  BOSS AI MODEL V8 — ollama.sh       Build By Ali Raja
+#  BOSS AI MODEL V2 — ollama.sh       Build By @Ali
 #
 #  Installs Ollama if it is missing, starts it if it is not running, and pulls
 #  the models this engine needs. Safe to run repeatedly: every step checks first.

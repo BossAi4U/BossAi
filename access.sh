@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#  BOSS AI MODEL V8 — access.sh       Build By Ali Raja
+#  BOSS AI MODEL V2 — access.sh       Build By @Ali
 #  Shows how to get into the dashboard: address, username, password, API key.
 #  Usage: bash access.sh
 . "$(dirname "${BASH_SOURCE[0]}")/_common.sh"

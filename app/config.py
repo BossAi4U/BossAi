@@ -1,6 +1,6 @@
 """
-BOSS AI MODEL V8 — configuration
-Build By Ali Raja
+BOSS AI MODEL V2 — configuration
+Build By @Ali
 
 Loads config/*.yaml, applies BOSS_* environment overrides, and VALIDATES.
 An invalid config is a hard startup failure with a clear message — never a
@@ -19,8 +19,8 @@ from typing import Any
 import yaml
 from pydantic import BaseModel, Field, field_validator
 
-VERSION = "8.0.0"
-BUILD_BY = "Ali Raja"
+VERSION = "2.0.0"
+BUILD_BY = "@Ali"
 
 # BOSS_HOME is written by install.sh at install time (it may be on a
 # persistent volume rather than /opt). Fall back to the package's parent.

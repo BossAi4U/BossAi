@@ -1,4 +1,4 @@
-"""Hugging Face model catalog and safe download manager for BOSS AI MODEL V8.
+"""Hugging Face model catalog and safe download manager for BOSS AI MODEL V2.
 
 Downloads are asynchronous jobs so the dashboard remains responsive. A model is
 never reported runnable merely because its files were downloaded. This build

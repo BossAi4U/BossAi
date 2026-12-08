@@ -1,6 +1,6 @@
 """
-BOSS AI MODEL V8 — training data logger
-Build By Ali Raja
+BOSS AI MODEL V2 — training data logger
+Build By @Ali
 
 Section 19.1. Logs every collective interaction so the collective can later
 teach one model (Track B).

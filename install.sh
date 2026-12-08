@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-#  BOSS AI MODEL V8 — INSTALLER
-#  Build By Ali Raja
+#  BOSS AI MODEL V2 — INSTALLER
+#  Build By @Ali
 #
 #  Usage:
 #    bash install.sh              # install EVERYTHING, fully automatic
@@ -45,7 +45,7 @@
 set -Eeuo pipefail
 
 # ─────────────────────────────────────────────────────────────────────────────
-VERSION="8.0.0"
+VERSION="2.0.0"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TS="$(date -u '+%Y%m%d-%H%M%S')"
 
@@ -94,8 +94,8 @@ hard() { trap "$ERR_TRAP" ERR; set -e; }
 banner() {
   printf '%s\n' "${C_C}${C_B}"
   printf '%s\n' "  ╔══════════════════════════════════════════════════════════════╗"
-  printf '%s\n' "  ║   BOSS AI MODEL V8  —  Collective Intelligence Engine        ║"
-  printf '%s\n' "  ║   Build By Ali Raja                                          ║"
+  printf '%s\n' "  ║   BOSS AI MODEL V2  —  Collective Intelligence Engine        ║"
+  printf '%s\n' "  ║   Build By @Ali                                          ║"
   printf '%s\n' "  ╚══════════════════════════════════════════════════════════════╝"
   printf '%s\n' "${C_0}"
   printf '  version %s   ·   installer log: %s\n' "$VERSION" "$LOG_FILE"
@@ -428,8 +428,8 @@ else
   GEN_PASS="$("$VPY" -c "import secrets;a='abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789';print(''.join(secrets.choice(a) for _ in range(20)))")"
   umask 077
   cat > "$ENV_FILE" <<EOF
-# BOSS AI MODEL V8 — environment
-# Build By Ali Raja
+# BOSS AI MODEL V2 — environment
+# Build By @Ali
 # Generated ${TS}. Keep this file private; it is chmod 600.
 
 BOSS_HOME=${HERE}
@@ -606,7 +606,7 @@ install_service() {
   local unit="/etc/systemd/system/boss-ai.service"
   cat > "$unit" <<UNIT
 [Unit]
-Description=BOSS AI MODEL V8 — Collective Intelligence Engine (Build By Ali Raja)
+Description=BOSS AI MODEL V2 — Collective Intelligence Engine (Build By @Ali)
 After=network-online.target
 Wants=network-online.target
 
@@ -713,8 +713,8 @@ fi
 
 printf '\n%s' "${C_G}${C_B}"
 printf '  ════════════════════════════════════════════════════════════════\n'
-printf '   INSTALL COMPLETE  —  BOSS AI MODEL V8 %s\n' "$VERSION"
-printf '   Build By Ali Raja\n'
+printf '   INSTALL COMPLETE  —  BOSS AI MODEL V2 %s\n' "$VERSION"
+printf '   Build By @Ali\n'
 printf '  ════════════════════════════════════════════════════════════════\n'
 printf '%s\n' "${C_0}"
 

@@ -1,6 +1,6 @@
 """
-BOSS AI MODEL V8 — engine
-Build By Ali Raja
+BOSS AI MODEL V2 — engine
+Build By @Ali
 
 The single object that owns the whole pipeline and wires the components
 together, so main.py stays a thin HTTP layer and the pipeline can be driven
@@ -64,6 +64,7 @@ class Engine:
 
         self.probe = GpuProbe()
         self.arbiter = GpuArbiter(s.gpu, self.probe)
+        self.arbiter.reclaim = self._reclaim_vram
         self.client = OllamaClient(s.ollama)
         self.registry = ModelRegistry(
             self.client,
@@ -127,6 +128,8 @@ class Engine:
         self.media = MultimodalRegistry()
         self.comfy: ComfyUIClient | None = None
         self.video: VideoSetup | None = None
+        # extra video models installed from Video Studio (name -> its setup)
+        self.video_addons: dict[str, VideoSetup] = {}
         self.studio = None              # app.studio.Studio, set up with multimodal
         self._media_measurements_path = s.data_dir / "media_vram_measurements.json"
         self._media_measurements: dict[str, dict[str, int]] = {}
@@ -267,6 +270,11 @@ class Engine:
         )
         self.video = VideoSetup(s.base_dir, s.multimodal.comfyui_url,
                                 on_change=self.media.probe_all)
+        self.video_addons = {
+            name: VideoSetup(s.base_dir, s.multimodal.comfyui_url, on_change=self.media.probe_all,
+                             script=f"{name}.sh", name=name)
+            for name in ("ltx", "s2v", "animate")
+        }
         try:
             from app.studio.studio import Studio
             self.studio = Studio(self, s.base_dir, media_out, s.multimodal.comfyui_url)
@@ -302,6 +310,33 @@ class Engine:
             try:
                 await self.client.unload(name)
                 log.info("unloaded %s from VRAM to make room for a video", name)
+            except Exception as e:  # noqa: BLE001
+                log.warning("could not unload %s: %s", name, e)
+
+    async def _reclaim_vram(self, keep: set[str]) -> None:
+        """
+        A chat model does not fit next to what is cached on the card. The
+        arbiter calls this only while no video/image job holds the GPU, so the
+        video engine's models are idle cache (--highvram keeps them loaded for
+        speed): drop them, and any chat model no request is using. Both come
+        back by themselves on the next video / message.
+        """
+        comfy = getattr(self, "comfy", None)
+        if comfy is not None:
+            await comfy.free()
+            log.info("asked the video engine to free its cached VRAM for a chat model")
+        try:
+            loaded = await self.client.loaded_models()
+        except Exception as e:  # noqa: BLE001
+            log.debug("could not list loaded Ollama models: %s", e)
+            return
+        for m in loaded:
+            name = m.get("name") or m.get("model")
+            if not name or name in keep:
+                continue
+            try:
+                await self.client.unload(name)
+                log.info("unloaded idle %s from VRAM to make room for another model", name)
             except Exception as e:  # noqa: BLE001
                 log.warning("could not unload %s: %s", name, e)
 
@@ -401,6 +436,23 @@ class Engine:
         self.workspaces.sweep()
         return outcome.to_dict()
 
+    async def _talk_voice(self, job) -> None:
+        """
+        A talking video (Wan 2.2 S2V) asked with typed words instead of a voice
+        file: record them with Story Studio's Urdu voice first, then hand the
+        file to the video engine like an uploaded voice.
+        """
+        p = job.payload
+        text = str(p.get("speech_text") or "").strip()
+        if not text or p.get("audio"):
+            return
+        if self.studio is None or self.comfy is None:
+            raise RuntimeError("the Urdu voice needs Story Studio — upload a voice file instead")
+        job.set_progress(0.01, "recording the Urdu voice…")
+        wav, seconds = await self.studio.speak(text)
+        p["audio"] = await self.comfy.upload_media(wav.read_bytes(), wav.name, "audio")
+        p["audio_seconds"] = seconds
+
     def _register_job_handlers(self) -> None:
         """
         Image, video, transcription and speech all run as queued jobs.
@@ -412,6 +464,8 @@ class Engine:
         def make(cap: Capability):
             async def handler(job):
                 adapter = self.media.get(cap)   # raises CapabilityUnavailable
+                if cap is Capability.VIDEO_GEN:
+                    await self._talk_voice(job)
                 result = await adapter.run(job.payload, job=job)
                 if result.ok and result.peak_vram_mb and cap in (
                     Capability.IMAGE_GEN, Capability.VIDEO_GEN

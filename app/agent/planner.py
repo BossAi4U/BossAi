@@ -1,6 +1,6 @@
 """
-BOSS AI MODEL V8 — agent planner and executor
-Build By Ali Raja
+BOSS AI MODEL V2 — agent planner and executor
+Build By @Ali
 
 Sections 25.2 and 25.4. Turns a request into a DAG of tool steps, then runs it
 with hard budgets.

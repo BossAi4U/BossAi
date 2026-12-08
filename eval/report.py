@@ -1,6 +1,6 @@
 """
-BOSS AI MODEL V8 — evaluation report
-Build By Ali Raja
+BOSS AI MODEL V2 — evaluation report
+Build By @Ali
 
 Turns the raw results into the document that decides the routing policy.
 
@@ -368,9 +368,9 @@ def write_report(payload: dict, path: Path, *, routing_path: Path | None = None)
     runs = payload.get("runs") or []
     L: list[str] = []
 
-    L.append("# BOSS AI MODEL V8 — Evaluation Report")
+    L.append("# BOSS AI MODEL V2 — Evaluation Report")
     L.append("")
-    L.append("**Build By Ali Raja**")
+    L.append("**Build By @Ali**")
     L.append("")
     L.append(
         f"Generated {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(payload.get('generated_at', time.time())))}"

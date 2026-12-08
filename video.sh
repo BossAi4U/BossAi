@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#  BOSS AI MODEL V8 — video.sh        Build By Ali Raja
+#  BOSS AI MODEL V2 — video.sh        Build By @Ali
 #
 #  The video engine: a HIDDEN ComfyUI that only the BOSS AI dashboard talks to.
 #  It listens on 127.0.0.1 only, so its own web UI is never on the Cloudflare
@@ -70,9 +70,14 @@ start_engine() {
   # frees VRAM by itself when the next model needs the room. Chat models are
   # unloaded from VRAM before a video starts. Override with BOSS_COMFY_ARGS
   # (for example BOSS_COMFY_ARGS="--normalvram") if a card runs out of memory.
-  local extra
+  # Below 32 GB the default is ComfyUI's own mode instead: a model bigger than
+  # what is free (LTX-2.5 is 21.5 GB) can then be split between VRAM and RAM
+  # rather than failing with out-of-memory. It still uses all the VRAM it can.
+  local extra vram def="--highvram"
   load_env
-  read -r -a extra <<<"${BOSS_COMFY_ARGS:---highvram}"
+  vram="$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -dc '0-9' || true)"
+  if [ -n "$vram" ] && [ "$vram" -lt 30000 ]; then def=""; fi
+  read -r -a extra <<<"${BOSS_COMFY_ARGS:-$def}"
   pushd "$CDIR" >/dev/null
   nohup "$CPY" "${CDIR}/main.py" --listen "$C_HOST" --port "$C_PORT" \
       --disable-auto-launch --preview-method none "${extra[@]}" \

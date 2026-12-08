@@ -386,7 +386,7 @@ def test_report_is_written_and_leads_with_the_verdict(tmp_path):
     out = tmp_path / "report.md"
     write_report(_payload(runs), out)
     text = out.read_text()
-    assert "Build By Ali Raja" in text
+    assert "Build By @Ali" in text
     # the verdict must come before the tables
     assert text.index("## Verdict") < text.index("## Mode comparison")
     assert "BEATS" in text

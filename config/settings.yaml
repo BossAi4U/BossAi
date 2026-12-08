@@ -1,5 +1,5 @@
-# BOSS AI MODEL V8 — runtime settings
-# Build By Ali Raja
+# BOSS AI MODEL V2 — runtime settings
+# Build By @Ali
 #
 # Everything here is live-editable. The API validates on load and refuses to
 # start on an invalid file rather than silently using defaults.

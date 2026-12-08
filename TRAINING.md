@@ -1,6 +1,6 @@
 # TRAINING — turning the collective into one strong model
 
-**BOSS AI MODEL V8 · Build By Ali Raja**
+**BOSS AI MODEL V2 · Build By @Ali**
 
 This is Track B: the collective becomes a *teacher*, and one model learns from
 it. The result runs at 1x cost instead of 3–5x.
@@ -225,4 +225,4 @@ you and refuses rather than wasting hours.
 
 ---
 
-**Build By Ali Raja**
+**Build By @Ali**

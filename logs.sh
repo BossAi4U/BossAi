@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#  BOSS AI MODEL V8 — logs.sh         Build By Ali Raja
+#  BOSS AI MODEL V2 — logs.sh         Build By @Ali
 #  Usage: bash logs.sh [-f] [-n LINES] [--server] [--errors] [--request-id ID]
 . "$(dirname "${BASH_SOURCE[0]}")/_common.sh"
 

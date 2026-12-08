@@ -7,7 +7,7 @@ Minimal JSON reader for the bash scripts, so they need no jq dependency.
 
 Prints nothing and exits 0 on any error: a status script must never crash
 because one field was missing.
-Build By Ali Raja
+Build By @Ali
 """
 import json
 import sys

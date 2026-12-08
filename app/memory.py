@@ -1,6 +1,6 @@
 """
-BOSS AI MODEL V8 — conversation memory & RAG
-Build By Ali Raja
+BOSS AI MODEL V2 — conversation memory & RAG
+Build By @Ali
 
 Section 11. SQLite-backed vector store by default: no extra service to install,
 survives restarts, and good enough for one GPU's worth of traffic. Qdrant and

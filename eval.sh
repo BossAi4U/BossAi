@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#  BOSS AI MODEL V8 — eval.sh         Build By Ali Raja
+#  BOSS AI MODEL V2 — eval.sh         Build By @Ali
 #
 #  Runs the evaluation harness: does collective mode actually beat one model?
 #

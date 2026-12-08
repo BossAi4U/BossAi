@@ -2,12 +2,12 @@
 <html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>BOSS AI MODEL V8</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>BOSS AI MODEL V2</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2064%2064%22%20role%3D%22img%22%20aria-label%3D%22BOSS%20AI%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22bg%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%239AA8FF%22%2F%3E%3Cstop%20offset%3D%22.55%22%20stop-color%3D%22%236271F5%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%237B4DFF%22%2F%3E%3C%2FlinearGradient%3E%3CradialGradient%20id%3D%22shine%22%20cx%3D%22.3%22%20cy%3D%22.2%22%20r%3D%22.8%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%23fff%22%20stop-opacity%3D%22.35%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23fff%22%20stop-opacity%3D%220%22%2F%3E%3C%2FradialGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%2264%22%20height%3D%2264%22%20rx%3D%2216%22%20fill%3D%22url%28%23bg%29%22%2F%3E%3Crect%20width%3D%2264%22%20height%3D%2264%22%20rx%3D%2216%22%20fill%3D%22url%28%23shine%29%22%2F%3E%3Cg%20stroke%3D%22%23fff%22%20stroke-opacity%3D%22.55%22%20stroke-width%3D%221.6%22%20stroke-linecap%3D%22round%22%3E%3Cpath%20d%3D%22M32%2035%2019%2021M32%2035V16M32%2035l13-14%22%2F%3E%3C%2Fg%3E%3Cpath%20d%3D%22M15%2044%2019%2021l7.5%2010L32%2016l5.5%2015L45%2021l4%2023z%22%20fill%3D%22%23fff%22%20fill-opacity%3D%22.14%22%0A%20%20%20%20%20%20%20%20stroke%3D%22%23fff%22%20stroke-width%3D%222.6%22%20stroke-linejoin%3D%22round%22%2F%3E%3Crect%20x%3D%2215%22%20y%3D%2246.5%22%20width%3D%2234%22%20height%3D%224.5%22%20rx%3D%222.25%22%20fill%3D%22%23fff%22%2F%3E%3Cg%20fill%3D%22%23fff%22%3E%3Ccircle%20cx%3D%2219%22%20cy%3D%2221%22%20r%3D%223.4%22%2F%3E%3Ccircle%20cx%3D%2232%22%20cy%3D%2216%22%20r%3D%223.8%22%2F%3E%3Ccircle%20cx%3D%2245%22%20cy%3D%2221%22%20r%3D%223.4%22%2F%3E%3C%2Fg%3E%3Ccircle%20cx%3D%2232%22%20cy%3D%2235%22%20r%3D%224.2%22%20fill%3D%22%233DD68C%22%20stroke%3D%22%23fff%22%20stroke-width%3D%222%22%2F%3E%3C%2Fsvg%3E">
 <!--
-  BOSS AI MODEL V8 — all-in-one dashboard
-  Build By Ali Raja
+  BOSS AI MODEL V2 — all-in-one dashboard
+  Build By @Ali
 
   Zero dependencies on purpose. No CDN, no build step, no npm tree: a GPU
   server often has restricted outbound network, and a dashboard that needs
@@ -47,20 +47,23 @@
          radial-gradient(700px 400px at 55% 40%,rgba(99,102,241,.05),transparent 70%),#060A18;
 }
 html[data-theme="light"]{
-  --bg:#F3F5FC; --s1:#FFFFFF; --s2:#F4F6FD; --s3:#E8ECF8;
-  --line:#E1E6F3; --line-strong:#C9D1E8;
-  --fg:#101533; --fg-dim:#4D587A; --fg-faint:#8590AE;
-  --accent:#5B5FEF; --accent-dim:rgba(91,95,239,.11); --accent-fg:#FFFFFF;
-  --shadow:0 1px 2px rgba(16,24,64,.05),0 8px 22px rgba(30,40,110,.06);
-  --grad-soft:linear-gradient(135deg,rgba(59,130,246,.12),rgba(168,85,247,.09));
-  --card:linear-gradient(180deg,rgba(255,255,255,.94),rgba(250,251,255,.90));
-  --card-hi:linear-gradient(180deg,#FFFFFF,#F7F8FF);
+  /* clean white: white cards on a near-white page, neutral slate text;
+     colour only where it means something (accents, icons, status) */
+  --bg:#F6F7FB; --s1:#FFFFFF; --s2:#F3F5F9; --s3:#E5E9F0;
+  --line:#E4E8EF; --line-strong:#CDD4E0;
+  --fg:#0F172A; --fg-dim:#475569; --fg-faint:#6B7A90;
+  --accent:#4F46E5; --accent-dim:rgba(79,70,229,.10); --accent-fg:#FFFFFF;
+  /* status colours deep enough to read on white */
+  --ok:#059669; --warn:#B45309; --bad:#DC2626; --info:#2563EB;
+  --shadow:0 1px 2px rgba(15,23,42,.04),0 6px 18px rgba(15,23,42,.06);
+  --grad-soft:linear-gradient(135deg,rgba(59,130,246,.10),rgba(168,85,247,.07));
+  --card:#FFFFFF;
+  --card-hi:#FFFFFF;
   --input:#FFFFFF;
-  --glow:0 0 0 1px rgba(91,95,239,.22),0 12px 30px rgba(91,95,239,.12);
-  --navbg:linear-gradient(180deg,rgba(255,255,255,.96),rgba(247,248,255,.96));
-  --hdr:rgba(243,245,252,.75);
-  --page:radial-gradient(1000px 560px at 92% -12%,rgba(168,85,247,.10),transparent 60%),
-         radial-gradient(900px 520px at 15% 110%,rgba(59,130,246,.10),transparent 60%),#F3F5FC;
+  --glow:0 0 0 1px rgba(79,70,229,.20),0 10px 26px rgba(79,70,229,.10);
+  --navbg:#FFFFFF;
+  --hdr:rgba(255,255,255,.88);
+  --page:#F6F7FB;
 }
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{height:100%}
@@ -636,7 +639,7 @@ html[data-theme="light"] .msg.u{background:linear-gradient(135deg,rgba(59,130,24
   .card.stat .v{font-size:24px}
 }
 /* ══════════════════════════════════════════════════════════════════════
-   REFERENCE LAYER — matches the BOSS AI V8 reference screen: wide sidebar
+   REFERENCE LAYER — matches the BOSS AI V2 reference screen: wide sidebar
    with a big crown logo, colourful nav icons and a solid glowing active
    item; a header with a long search field; saturated KPI cards; white
    section titles; violet-glow hero cards.
@@ -778,7 +781,6 @@ html[data-theme="light"] .stat .k{color:var(--fg-dim)}
   font:italic 800 32px/1 var(--display);color:#fff;letter-spacing:-.02em;
   background:linear-gradient(135deg,#1E3A8A,#2563EB);border:2px solid #60A5FA;
   box-shadow:0 0 0 6px rgba(59,130,246,.18),0 0 34px rgba(59,130,246,.85),inset 0 0 18px rgba(147,197,253,.45)}
-html[data-theme="light"] .hbanner .d{color:#E0E7FF}
 
 .kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:20px}
 .kpi{position:relative;overflow:hidden;display:flex;align-items:center;gap:18px;min-height:104px;padding:18px 22px;
@@ -841,13 +843,39 @@ html[data-theme="light"] .hsection,html[data-theme="light"] .tile{background:var
 .arow .led{width:10px;height:10px}
 .led.info{background:var(--info);box-shadow:0 0 0 3px rgba(96,165,250,.16),0 0 10px rgba(96,165,250,.5)}
 
+/* never squash the sidebar: when it does not fit, it scrolls (the bar
+   shows only while the pointer is over it, so it never draws a stripe) */
+nav>*{flex-shrink:0}
+nav{scrollbar-width:thin;scrollbar-color:transparent transparent}
+nav:hover{scrollbar-color:var(--s3) transparent}
+@media (max-height:900px){
+  nav{padding-top:16px}
+  nav .brand{padding-bottom:14px;margin-bottom:4px}
+  .brand .logo{width:46px;height:46px}
+  nav .brand .txt{font-size:21px}
+  .navitem{height:38px}
+  .navgroup{padding:10px 14px 4px}
+  .vramcard{padding:12px 14px}
+}
+/* header: below this width the long search field gives its room to the
+   status pills; the search icon button stays and opens the same palette */
+@media (max-width:1600px){ .hsearch{display:none} }
 @media (max-width:1280px){
   .kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
   .hhero{grid-template-columns:1fr}
 }
-@media (max-width:1100px){ .hsearch .ph{display:none} .hsearch{flex:0 0 auto;width:auto} .hsearch kbd{display:none} }
 @media (max-width:860px){
-  #app{grid-template-columns:1fr;grid-template-rows:60px 1fr 68px}
+  /* 100dvh = the part of the screen a phone really shows (100vh also counts
+     the area behind the browser's address bar, which hid the bottom menu) */
+  /* minmax(0,1fr): the page is never wider than the phone, whatever the header holds */
+  #app{grid-template-columns:minmax(0,1fr);grid-template-rows:60px minmax(0,1fr) auto;height:100vh;height:100dvh}
+  header,.pills{min-width:0}
+  .pills{overflow:hidden}
+  .pills .pill{flex-shrink:1;min-width:0}
+  .pills .pill b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:96px}
+  nav{scrollbar-width:none;padding-bottom:calc(6px + env(safe-area-inset-bottom))}
+  nav::-webkit-scrollbar{display:none}
+  nav .navitem{min-height:58px;justify-content:center}
   header{padding:0 14px;gap:10px}
   .hsearch{display:none}
   .htitle{font-size:17px}
@@ -874,6 +902,54 @@ html[data-theme="light"] .hsection,html[data-theme="light"] .tile{background:var
   .tiles{grid-template-columns:1fr 1fr}
   h1{font-size:26px}
 }
+/* ── light mode: clean white ───────────────────────────────────────────
+   The dark design above stays as it is. In light mode the dark navy
+   panels (KPI cards, banner, sections) become white cards with a thin
+   coloured edge; glows become soft shadows. */
+html[data-theme="light"] nav{border-right-color:var(--line)}
+html[data-theme="light"] header{border-bottom-color:var(--line)}
+html[data-theme="light"] .navitem:hover{background:#F1F4FF;border-color:#E0E6FF}
+html[data-theme="light"] .navitem[data-panel="home"] .ic,html[data-theme="light"] .navitem[data-panel="build"] .ic,
+html[data-theme="light"] .navitem[data-panel="gpu"] .ic,html[data-theme="light"] .navitem[data-panel="logs"] .ic{color:#2563EB}
+html[data-theme="light"] .navitem[data-panel="chat"] .ic,html[data-theme="light"] .navitem[data-panel="memory"] .ic,
+html[data-theme="light"] .navitem[data-panel="models"] .ic,html[data-theme="light"] .navitem[data-panel="eval"] .ic,
+html[data-theme="light"] .navitem[data-panel="settings"] .ic{color:#4F46E5}
+html[data-theme="light"] .navitem[data-panel="agent"] .ic,html[data-theme="light"] .navitem[data-panel="media"] .ic,
+html[data-theme="light"] .navitem[data-panel="jobs"] .ic{color:#7C3AED}
+html[data-theme="light"] .navitem[data-panel="story"] .ic{color:#9333EA}
+html[data-theme="light"] .navitem.active .ic{color:#fff}
+html[data-theme="light"] .navitem.active{box-shadow:0 6px 16px rgba(37,99,235,.28)}
+html[data-theme="light"] nav .brand .ver{box-shadow:0 3px 10px rgba(47,73,217,.30)}
+html[data-theme="light"] .card{background:#fff;border-color:var(--line);box-shadow:var(--shadow)}
+html[data-theme="light"] .card:hover{border-color:var(--line-strong)}
+html[data-theme="light"] .card.stat{background:linear-gradient(135deg,color-mix(in srgb,var(--tint) 9%,#fff),#fff 75%);
+  border-color:color-mix(in srgb,var(--tint) 30%,#fff);box-shadow:var(--shadow)}
+html[data-theme="light"] .vhero{background:#fff;border-color:#C7D2FE;box-shadow:var(--shadow)}
+html[data-theme="light"] .kpi{color:var(--fg);
+  background:linear-gradient(135deg,color-mix(in srgb,var(--kb) 10%,#fff) 0%,#fff 75%);
+  border:1px solid color-mix(in srgb,var(--kb) 30%,#fff);
+  box-shadow:0 1px 2px rgba(15,23,42,.04),0 8px 20px color-mix(in srgb,var(--kb) 10%,transparent)}
+html[data-theme="light"] .kpi:hover{box-shadow:0 12px 28px color-mix(in srgb,var(--kb) 18%,transparent)}
+html[data-theme="light"] .kpi .kl,html[data-theme="light"] .kpi .kd{color:var(--fg-dim)}
+html[data-theme="light"] .kpi:not(.k-orange) .kic{color:var(--kc)}
+html[data-theme="light"] .kpi .kic svg{filter:none}
+html[data-theme="light"] .kpi.k-orange .kic{box-shadow:0 6px 14px rgba(249,115,22,.30)}
+html[data-theme="light"] .hbanner{border:1px solid #C7D2FE;box-shadow:var(--shadow);
+  background:radial-gradient(260px 160px at 92% 50%,rgba(59,130,246,.12),transparent 70%),
+             linear-gradient(120deg,#FFFFFF,#F5F7FF)}
+html[data-theme="light"] .hbanner .t{color:var(--fg)}
+html[data-theme="light"] .hbanner .t b{color:#2563EB}
+html[data-theme="light"] .hbanner .d{color:var(--fg-dim)}
+html[data-theme="light"] .hbanner .rocket{filter:drop-shadow(0 4px 10px rgba(37,99,235,.25))}
+html[data-theme="light"] .hbanner .aichip{box-shadow:0 0 0 5px rgba(59,130,246,.12),0 10px 24px rgba(37,99,235,.30)}
+html[data-theme="light"] .hsection{background:#fff;border:1px solid var(--line);box-shadow:var(--shadow)}
+html[data-theme="light"] .hs-head{border-bottom-color:var(--line)}
+html[data-theme="light"] .tile{background:#FAFBFD;border-color:var(--line)}
+html[data-theme="light"] .tile:hover{background:#fff;box-shadow:0 10px 24px color-mix(in srgb,var(--tc) 16%,transparent)}
+html[data-theme="light"] .arow{border-bottom-color:var(--line)}
+html[data-theme="light"] .viewall{color:#2563EB}
+html[data-theme="light"] h2::before{box-shadow:none}
+
 @media (prefers-reduced-motion:reduce){
   *{animation:none !important;transition:none !important}
 }
@@ -885,7 +961,7 @@ html[data-theme="light"] .hsection,html[data-theme="light"] .tile{background:var
   <div class="box">
     <div class="brand" style="margin-bottom:18px"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" aria-hidden="true" class="logo"><defs><linearGradient id="bg-bossd1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#9AA8FF"/><stop offset=".55" stop-color="#6271F5"/><stop offset="1" stop-color="#7B4DFF"/></linearGradient><radialGradient id="shine-bossd1" cx=".3" cy=".2" r=".8"><stop offset="0" stop-color="#fff" stop-opacity=".35"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient></defs><rect width="64" height="64" rx="16" fill="url(#bg-bossd1)"/><rect width="64" height="64" rx="16" fill="url(#shine-bossd1)"/><g stroke="#fff" stroke-opacity=".55" stroke-width="1.6" stroke-linecap="round"><path d="M32 35 19 21M32 35V16M32 35l13-14"/></g><path d="M15 44 19 21l7.5 10L32 16l5.5 15L45 21l4 23z" fill="#fff" fill-opacity=".14"
         stroke="#fff" stroke-width="2.6" stroke-linejoin="round"/><rect x="15" y="46.5" width="34" height="4.5" rx="2.25" fill="#fff"/><g fill="#fff"><circle cx="19" cy="21" r="3.4"/><circle cx="32" cy="16" r="3.8"/><circle cx="45" cy="21" r="3.4"/></g><circle cx="32" cy="35" r="4.2" fill="#3DD68C" stroke="#fff" stroke-width="2"/></svg>
-      <span class="txt">BOSS AI MODEL V8</span></div>
+      <span class="txt">BOSS AI MODEL V2</span></div>
     <div class="card">
       <h1 style="font-size:16px;margin-bottom:6px">API key</h1>
       <p class="dim muted" style="margin-bottom:14px">
@@ -900,7 +976,7 @@ html[data-theme="light"] .hsection,html[data-theme="light"] .tile{background:var
       </div>
     </div>
     <div class="foot" style="justify-content:center;border:none">
-      <span>Build By Ali Raja</span>
+      <span>Build By @Ali</span>
     </div>
   </div>
 </div>
@@ -928,7 +1004,7 @@ html[data-theme="light"] .hsection,html[data-theme="light"] .tile{background:var
 
   <nav id="nav">
     <div class="brand"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" aria-hidden="true" class="logo"><defs><linearGradient id="bg-bossd2" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#9AA8FF"/><stop offset=".55" stop-color="#6271F5"/><stop offset="1" stop-color="#7B4DFF"/></linearGradient><radialGradient id="shine-bossd2" cx=".3" cy=".2" r=".8"><stop offset="0" stop-color="#fff" stop-opacity=".35"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient></defs><rect width="64" height="64" rx="16" fill="url(#bg-bossd2)"/><rect width="64" height="64" rx="16" fill="url(#shine-bossd2)"/><g stroke="#fff" stroke-opacity=".55" stroke-width="1.6" stroke-linecap="round"><path d="M32 35 19 21M32 35V16M32 35l13-14"/></g><path d="M15 44 19 21l7.5 10L32 16l5.5 15L45 21l4 23z" fill="#fff" fill-opacity=".14"
-        stroke="#fff" stroke-width="2.6" stroke-linejoin="round"/><rect x="15" y="46.5" width="34" height="4.5" rx="2.25" fill="#fff"/><g fill="#fff"><circle cx="19" cy="21" r="3.4"/><circle cx="32" cy="16" r="3.8"/><circle cx="45" cy="21" r="3.4"/></g><circle cx="32" cy="35" r="4.2" fill="#3DD68C" stroke="#fff" stroke-width="2"/></svg><span class="txt">BOSS AI<small>Next Gen AI Platform</small></span><span class="ver">V8</span></div>
+        stroke="#fff" stroke-width="2.6" stroke-linejoin="round"/><rect x="15" y="46.5" width="34" height="4.5" rx="2.25" fill="#fff"/><g fill="#fff"><circle cx="19" cy="21" r="3.4"/><circle cx="32" cy="16" r="3.8"/><circle cx="45" cy="21" r="3.4"/></g><circle cx="32" cy="35" r="4.2" fill="#3DD68C" stroke="#fff" stroke-width="2"/></svg><span class="txt">BOSS AI<small>Build By @Ali</small></span><span class="ver">V2</span></div>
     <a class="navitem active" data-panel="home" href="#home"><span class="ic"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 7.2 8 2.5l5.5 4.7V13a.8.8 0 0 1-.8.8H9.8V10H6.2v3.8H3.3a.8.8 0 0 1-.8-.8z"/></svg></span><span class="lbl">Dashboard</span></a>
     <div class="navgroup">Workspace</div>
     <a class="navitem" data-panel="chat" href="#chat"><span class="ic"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M2.5 4a1.5 1.5 0 0 1 1.5-1.5h8A1.5 1.5 0 0 1 13.5 4v6a1.5 1.5 0 0 1-1.5 1.5H7l-3 2.5v-2.5a1.5 1.5 0 0 1-1.5-1.5z"/></svg></span><span class="lbl">Chat</span></a>
@@ -942,7 +1018,7 @@ html[data-theme="light"] .hsection,html[data-theme="light"] .tile{background:var
     <a class="navitem" data-panel="eval" href="#eval"><span class="ic"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.5 13.5h11M4.5 11V7.5M8 11V3.5M11.5 11V6"/></svg></span><span class="lbl">Eval</span></a>
     <div class="navgroup">System</div>
     <a class="navitem" data-panel="gpu" href="#gpu"><span class="ic"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5"/><rect x="6" y="6" width="4" height="4" rx=".5"/><path d="M6 1.5v2M10 1.5v2M6 12.5v2M10 12.5v2M1.5 6h2M1.5 10h2M12.5 6h2M12.5 10h2"/></svg></span><span class="lbl">GPU</span></a>
-    <a class="navitem" data-panel="jobs" href="#jobs"><span class="ic"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M5.5 4h8M5.5 8h8M5.5 12h8M2.5 4h.01M2.5 8h.01M2.5 12h.01"/></svg></span><span class="lbl">Jobs</span><span class="badge" id="nb-jobs">0</span></a>
+    <a class="navitem" data-panel="jobs" href="#jobs"><span class="ic"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M5.5 4h8M5.5 8h8M5.5 12h8M2.5 4h.01M2.5 8h.01M2.5 12h.01"/></svg></span><span class="lbl">Running now</span><span class="badge" id="nb-jobs">0</span></a>
     <a class="navitem" data-panel="settings" href="#settings"><span class="ic"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.5 4.5h6M11.5 4.5h2M2.5 11.5h2M7.5 11.5h6"/><circle cx="10" cy="4.5" r="1.5"/><circle cx="6" cy="11.5" r="1.5"/></svg></span><span class="lbl">Settings</span></a>
     <a class="navitem" data-panel="logs" href="#logs"><span class="ic"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 1.8h5.5L12.5 5v9.2H4z"/><path d="M6.5 8h4M6.5 10.8h4"/></svg></span><span class="lbl">Logs</span></a>
     <div class="vramcard" title="GPU memory in use">
@@ -952,7 +1028,7 @@ html[data-theme="light"] .hsection,html[data-theme="light"] .tile{background:var
     </div>
     <div class="navfoot">
       <span id="nf-version">—</span> · <span id="nf-uptime">—</span><br>
-      <span style="color:var(--fg-dim)">Build By Ali Raja</span>
+      <span style="color:var(--fg-dim)">Build By @Ali</span>
     </div>
   </nav>
 

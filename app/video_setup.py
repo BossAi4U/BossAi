@@ -1,6 +1,6 @@
 """
-BOSS AI MODEL V8 — video engine setup and control
-Build By Ali Raja
+BOSS AI MODEL V2 — video engine setup and control
+Build By @Ali
 
 The dashboard's "Setup video" button lands here. It runs `video.sh setup` on
 the GPU server in the background (ComfyUI + PyTorch + the Wan 2.2 files), and

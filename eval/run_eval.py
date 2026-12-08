@@ -1,6 +1,6 @@
 """
-BOSS AI MODEL V8 — evaluation runner
-Build By Ali Raja
+BOSS AI MODEL V2 — evaluation runner
+Build By @Ali
 
 Section 18. Answers the question the whole project rests on:
 
@@ -263,8 +263,8 @@ async def main_async(args) -> int:
     settings = get_settings()
     engine = Engine(settings)
 
-    print("\n  BOSS AI MODEL V8 — EVALUATION")
-    print("  Build By Ali Raja\n")
+    print("\n  BOSS AI MODEL V2 — EVALUATION")
+    print("  Build By @Ali\n")
 
     await engine.startup()
     try:
@@ -415,7 +415,7 @@ def _payload(records, meta, modes, engine, judge_model, judge_note, run_seconds)
     gpu = engine.arbiter.snapshot()
     return {
         "generated_at": time.time(),
-        "build_by": "Ali Raja",
+        "build_by": "@Ali",
         "version": engine.settings.version,
         "golden_set_meta": meta,
         "modes": modes,

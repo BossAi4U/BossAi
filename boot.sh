@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#  BOSS AI MODEL V8 — boot.sh         Build By Ali Raja
+#  BOSS AI MODEL V2 — boot.sh         Build By @Ali
 #
 #  Brings EVERYTHING up, in order, and skips whatever is already running:
 #    Ollama  ->  the engine  ->  the Cloudflare tunnel  ->  prints how to log in

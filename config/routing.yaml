@@ -1,5 +1,5 @@
-# BOSS AI MODEL V8 — routing policy
-# Build By Ali Raja
+# BOSS AI MODEL V2 — routing policy
+# Build By @Ali
 #
 # Which roles answer which class of request, and whether the synthesizer runs.
 # Section 5.2 of the spec. Edit freely — this is the main quality dial.

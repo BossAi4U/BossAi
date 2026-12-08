@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#  BOSS AI MODEL V8 — train.sh         Build By Ali Raja
+#  BOSS AI MODEL V2 — train.sh         Build By @Ali
 #
 #  Fine-tunes ONE model on the collective's best answers (Track B).
 #

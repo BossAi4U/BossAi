@@ -1,6 +1,6 @@
 """
-BOSS AI MODEL V8 — QLoRA fine-tune
-Build By Ali Raja
+BOSS AI MODEL V2 — QLoRA fine-tune
+Build By @Ali
 
 Section 19.2. The actual training step for Track B.
 
@@ -75,7 +75,7 @@ def _check_imports():
 
 def main() -> int:
     ap = argparse.ArgumentParser(
-        prog="qlora", description="QLoRA fine-tune for BOSS AI MODEL V8 Track B"
+        prog="qlora", description="QLoRA fine-tune for BOSS AI MODEL V2 Track B"
     )
     ap.add_argument("--base", required=True, help="base model, e.g. Qwen/Qwen3-8B")
     ap.add_argument("--data", required=True, help="train.jsonl from dataset_build.sh")
@@ -90,8 +90,8 @@ def main() -> int:
     args = ap.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    print("\n  BOSS AI MODEL V8 — QLoRA fine-tune")
-    print("  Build By Ali Raja\n")
+    print("\n  BOSS AI MODEL V2 — QLoRA fine-tune")
+    print("  Build By @Ali\n")
 
     data_path = Path(args.data)
     if not data_path.is_file():
@@ -209,7 +209,7 @@ def main() -> int:
     tokenizer.save_pretrained(str(out_dir))
 
     meta = {
-        "build_by": "Ali Raja",
+        "build_by": "@Ali",
         "base": args.base,
         "samples": n_lines,
         "epochs": args.epochs,

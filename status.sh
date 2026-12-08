@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#  BOSS AI MODEL V8 — status.sh       Build By Ali Raja
+#  BOSS AI MODEL V2 — status.sh       Build By @Ali
 #  Models, roles, GPU, queue — and what you may want to pull.
 . "$(dirname "${BASH_SOURCE[0]}")/_common.sh"
 

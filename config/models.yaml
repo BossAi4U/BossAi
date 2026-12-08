@@ -1,5 +1,5 @@
-# BOSS AI MODEL V8 — model registry overrides
-# Build By Ali Raja
+# BOSS AI MODEL V2 — model registry overrides
+# Build By @Ali
 #
 # The registry DISCOVERS models from the live Ollama API at startup
 # (GET /api/tags + POST /api/show) and auto-assigns roles using the heuristics

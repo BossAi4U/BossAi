@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#  BOSS AI MODEL V8 — watchdog.sh     Build By Ali Raja
+#  BOSS AI MODEL V2 — watchdog.sh     Build By @Ali
 #
 #  Keeps Ollama, the engine and the Cloudflare tunnel running. Every 60 s it
 #  checks all three and starts whatever has died; an engine that is alive but

@@ -1,6 +1,6 @@
 """
-BOSS AI MODEL V8 — audio adapters
-Build By Ali Raja
+BOSS AI MODEL V2 — audio adapters
+Build By @Ali
 
 Speech-to-text (faster-whisper) and text-to-speech (Piper, or espeak-ng as a
 plain fallback). Both are cheap compared with video, so they take a SHARED

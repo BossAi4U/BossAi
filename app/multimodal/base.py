@@ -1,6 +1,6 @@
 """
-BOSS AI MODEL V8 — multimodal runtime adapters
-Build By Ali Raja
+BOSS AI MODEL V2 — multimodal runtime adapters
+Build By @Ali
 
 Section 10. Ollama is a text/LLM runtime. Image, video and audio need separate
 runtimes, so they sit behind a common adapter interface and go through the same

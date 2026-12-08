@@ -1,6 +1,6 @@
 """
-BOSS AI MODEL V8 — training dataset builder
-Build By Ali Raja
+BOSS AI MODEL V2 — training dataset builder
+Build By @Ali
 
 Section 19.1/19.2. Turns the interaction log into a training set, or explains
 why it cannot yet.
@@ -355,7 +355,7 @@ class DatasetBuilder:
             "\n".join(s.to_chat_jsonl() for s in test) + ("\n" if test else ""), "utf-8"
         )
         (out_dir / "report.json").write_text(
-            json.dumps({"generated_at": stamp, "build_by": "Ali Raja",
+            json.dumps({"generated_at": stamp, "build_by": "@Ali",
                         **report.to_dict()}, indent=2), "utf-8"
         )
         log.info("wrote %d train / %d test sample(s) to %s", len(train), len(test), out_dir)

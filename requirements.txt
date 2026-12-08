@@ -1,5 +1,5 @@
-# BOSS AI MODEL V8 — Collective Intelligence Engine
-# Build By Ali Raja
+# BOSS AI MODEL V2 — Collective Intelligence Engine
+# Build By @Ali
 #
 # Pinned to compatible ranges rather than exact versions, so the installer can
 # resolve against whatever Python the server has (3.10+). The installer writes

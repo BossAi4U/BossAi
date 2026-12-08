@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-#  BOSS AI MODEL V8 — PHASE 1 DISCOVERY
-#  Build By Ali Raja
+#  BOSS AI MODEL V2 — PHASE 1 DISCOVERY
+#  Build By @Ali
 #
 #  READ-ONLY. This script installs nothing, downloads nothing, starts nothing,
 #  stops nothing and changes no configuration. It only inspects and reports.
@@ -161,8 +161,8 @@ PYEOF
 banner() {
   printf '%s\n' "${C_B}"
   printf '%s\n' "  ╔══════════════════════════════════════════════════════╗"
-  printf '%s\n' "  ║   BOSS AI MODEL V8  —  PHASE 1 DISCOVERY             ║"
-  printf '%s\n' "  ║   Build By Ali Raja                                  ║"
+  printf '%s\n' "  ║   BOSS AI MODEL V2  —  PHASE 1 DISCOVERY             ║"
+  printf '%s\n' "  ║   Build By @Ali                                  ║"
   printf '%s\n' "  ╚══════════════════════════════════════════════════════╝"
   printf '%s\n' "${C_0}"
   printf '%s\n' "  Read-only inspection. Nothing will be installed or changed."
@@ -172,7 +172,7 @@ banner() {
 
 banner
 
-out "# BOSS AI MODEL V8 — Discovery Report"
+out "# BOSS AI MODEL V2 — Discovery Report"
 out ""
 out "- Generated: \`$(date -u '+%Y-%m-%d %H:%M:%S UTC')\`"
 out "- Host: \`$(hostname 2>/dev/null || echo unknown)\`"

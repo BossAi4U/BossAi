@@ -1,6 +1,6 @@
 """
-BOSS AI MODEL V8 — deterministic answer checks
-Build By Ali Raja
+BOSS AI MODEL V2 — deterministic answer checks
+Build By @Ali
 
 Cheap, objective checks that run before the judge model. They cost nothing and
 they catch the failures that matter most, so a judge model's opinion never gets

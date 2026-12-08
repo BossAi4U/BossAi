@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#  BOSS AI MODEL V8 — fresh install on a Vast.ai GPU (e.g. RTX 5090)
+#  BOSS AI MODEL V2 — fresh install on a Vast.ai GPU (e.g. RTX 5090)
 #
 #  Put this folder at /workspace/BossAiModel (persistent), then:
 #      cd /workspace/BossAiModel && bash vast_setup.sh
@@ -33,6 +33,12 @@ if [ "$(id -u)" -eq 0 ] && command -v apt-get >/dev/null 2>&1; then
     DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
       python3 python3-venv python3-pip curl unzip zstd pciutils ca-certificates
   fi
+  # text to speech for Chat (a basic voice that also speaks Urdu); optional
+  if ! command -v espeak-ng >/dev/null 2>&1; then
+    echo "· installing espeak-ng (text to speech)"
+    { apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq espeak-ng; } \
+      || echo "! espeak-ng could not be installed — text to speech stays off (the rest is fine)"
+  fi
 fi
 
 if command -v nvidia-smi >/dev/null 2>&1; then
@@ -47,6 +53,17 @@ chmod +x ./*.sh 2>/dev/null || true
 # a watchdog left running would try to start a half-installed engine
 bash watchdog.sh stop >/dev/null 2>&1 || true
 bash install.sh --yes --no-service "$@"
+
+# speech to text (the mic button). Optional and large (CUDA libraries), so a
+# failure here never stops the install; the engine is restarted to pick it up.
+if [ -x ./venv/bin/python ] && ! ./venv/bin/python -c 'import faster_whisper' >/dev/null 2>&1; then
+  echo "· installing faster-whisper (speech to text) — a few minutes…"
+  if ./venv/bin/python -m pip install --quiet faster-whisper; then
+    bash restart.sh || true
+  else
+    echo "! faster-whisper could not be installed — speech to text stays off (the rest is fine)"
+  fi
+fi
 
 # keep Ollama, the engine and the tunnel alive from now on
 bash watchdog.sh start || true

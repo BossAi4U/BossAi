@@ -1,6 +1,6 @@
 """
-BOSS AI MODEL V8 — master synthesizer
-Build By Ali Raja
+BOSS AI MODEL V2 — master synthesizer
+Build By @Ali
 
 Section 8. Turns several specialist answers into one answer.
 

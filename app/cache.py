@@ -1,6 +1,6 @@
 """
-BOSS AI MODEL V8 — response cache
-Build By Ali Raja
+BOSS AI MODEL V2 — response cache
+Build By @Ali
 
 Section 12. Two layers:
 

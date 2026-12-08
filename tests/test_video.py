@@ -139,3 +139,54 @@ def test_video_with_photo_needs_the_engine(api):
     r = client.post("/v1/multimodal/video", headers=KEY,
                     json={"prompt": "x", "image_b64": "data:image/png;base64,iVBORw0KGgo="})
     assert r.status_code == 503
+
+
+# --- Running now: see and stop background work, core services protected ----
+
+
+def test_running_now_lists_everything_and_core_services_have_no_stop(api):
+    client, state, _ = api
+    state.loaded.append("parked-model")
+    d = client.get("/v1/background", headers=KEY).json()
+    for k in ("working", "models_in_vram", "core", "other_gpu_programs", "gpu", "leases"):
+        assert k in d
+    assert d["working"] == []
+    names = [c["name"] for c in d["core"]]
+    assert any("server" in n for n in names) and any("Ollama" in n for n in names)
+    assert any("tunnel" in n for n in names) and any("Watchdog" in n for n in names)
+    # the services BOSS AI needs can never be stopped from the dashboard
+    assert all(not c.get("stop") for c in d["core"])
+    assert next(c for c in d["core"] if "Ollama" in c["name"])["state"] == "on"
+    m = next(m for m in d["models_in_vram"] if m["name"] == "parked-model")
+    assert m["in_use"] is False and m["stop"]["url"] == "/v1/background/unload"
+    assert m["stop"]["body"] == {"model": "parked-model"}
+    # the sidebar count only needs the work list
+    assert set(client.get("/v1/background?light=1", headers=KEY).json()) == {"working"}
+
+
+def test_unloading_a_parked_chat_model_frees_it_and_only_what_is_loaded(api):
+    client, state, _ = api
+    state.loaded.append("parked-model")
+    r = client.post("/v1/background/unload", headers=KEY, json={"model": "parked-model"})
+    assert r.status_code == 200 and "parked-model" not in state.loaded
+    again = client.post("/v1/background/unload", headers=KEY, json={"model": "parked-model"})
+    assert again.status_code == 404
+    assert client.post("/v1/background/unload", headers=KEY, json={}).status_code == 404
+
+
+def test_a_model_that_is_answering_cannot_be_unloaded(api, monkeypatch):
+    client, state, main = api
+    state.loaded.append("busy-model")
+    monkeypatch.setattr(main.engine.arbiter, "snapshot",
+                        lambda: {"available": False, "leases": [{"model": "busy-model", "lease_type": "SHARED"}]})
+    d = client.get("/v1/background", headers=KEY).json()
+    m = next(m for m in d["models_in_vram"] if m["name"] == "busy-model")
+    assert m["in_use"] is True and m["stop"] is None
+    r = client.post("/v1/background/unload", headers=KEY, json={"model": "busy-model"})
+    assert r.status_code == 409 and "busy-model" in state.loaded
+
+
+def test_running_now_needs_the_key(api):
+    client, _, _ = api
+    assert client.get("/v1/background").status_code == 401
+    assert client.post("/v1/background/unload", json={"model": "x"}).status_code == 401

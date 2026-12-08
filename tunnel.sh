@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#  BOSS AI MODEL V8 — tunnel.sh       Build By Ali Raja
+#  BOSS AI MODEL V2 — tunnel.sh       Build By @Ali
 #
 #  Opens a public https:// address (Cloudflare) in front of the dashboard so you
 #  can manage the server from anywhere. The dashboard itself is protected by the

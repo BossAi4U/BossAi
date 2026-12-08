@@ -1,6 +1,6 @@
 """
-BOSS AI MODEL V8 — GPU probe (NVML)
-Build By Ali Raja
+BOSS AI MODEL V2 — GPU probe (NVML)
+Build By @Ali
 
 Reads REAL GPU state. Never estimates, never hardcodes, never caches stale
 numbers. If NVML or the device is unavailable it says so plainly and the

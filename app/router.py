@@ -1,6 +1,6 @@
 """
-BOSS AI MODEL V8 — intelligent router
-Build By Ali Raja
+BOSS AI MODEL V2 — intelligent router
+Build By @Ali
 
 Section 5. Decides what kind of request this is and which models should answer.
 

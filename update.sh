@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#  BOSS AI MODEL V8 — update.sh       Build By Ali Raja
+#  BOSS AI MODEL V2 — update.sh       Build By @Ali
 #  Backs up, updates dependencies, re-validates, re-runs tests, restarts.
 #  Rolls back the dependency set if verification fails.
 . "$(dirname "${BASH_SOURCE[0]}")/_common.sh"

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#  BOSS AI MODEL V8 — uninstall.sh    Build By Ali Raja
+#  BOSS AI MODEL V2 — uninstall.sh    Build By @Ali
 #
 #  Removes the venv and (with --purge) this installation's own data.
 #  It NEVER removes Ollama, Ollama models, or anything outside this directory.

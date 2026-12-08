@@ -1,6 +1,6 @@
 """
-BOSS AI MODEL V8 — monitoring
-Build By Ali Raja
+BOSS AI MODEL V2 — monitoring
+Build By @Ali
 
 Section 15. Real values only. Every number here comes from NVML, psutil, or
 the engine's own counters. Nothing is hardcoded, and a metric that cannot be
@@ -280,7 +280,7 @@ class SystemMonitor:
 
         return {
             "uptime_s": self.uptime_s,
-            "build_by": "Ali Raja",
+            "build_by": "@Ali",
             "gpu": gpu,
             "host": host,
             "models": models,

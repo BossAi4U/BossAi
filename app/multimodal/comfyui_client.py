@@ -1,6 +1,6 @@
 """
-BOSS AI MODEL V8 — ComfyUI client
-Build By Ali Raja
+BOSS AI MODEL V2 — ComfyUI client
+Build By @Ali
 
 Talks to an EXISTING ComfyUI instance. It does not install one, does not add
 custom nodes, and does not touch its models — the user already has a working
@@ -264,6 +264,41 @@ class ComfyUIClient:
             raise ComfyError(f"could not upload the image to ComfyUI: {type(e).__name__}: {e}") from e
         if r.status_code >= 400:
             raise ComfyError(f"ComfyUI refused the image (HTTP {r.status_code}): {r.text[:300]}")
+        info = r.json() if r.content else {}
+        sub = info.get("subfolder") or ""
+        got = info.get("name") or name
+        return f"{sub}/{got}" if sub else got
+
+    # what LoadAudio / LoadVideo accept, by extension
+    AUDIO_TYPES = {".wav": "audio/wav", ".mp3": "audio/mpeg", ".flac": "audio/flac",
+                   ".ogg": "audio/ogg", ".m4a": "audio/mp4", ".aac": "audio/aac",
+                   ".opus": "audio/opus", ".webm": "audio/webm"}
+    VIDEO_TYPES = {".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime",
+                   ".mkv": "video/x-matroska", ".avi": "video/x-msvideo", ".m4v": "video/mp4"}
+
+    async def upload_media(self, data: bytes, filename: str, kind: str) -> str:
+        """
+        Put a voice ("audio") or a motion video ("video") into ComfyUI's input
+        folder (the same /upload/image endpoint ComfyUI's own audio and video
+        upload buttons use). Returns the name LoadAudio / LoadVideo take.
+        """
+        types = self.AUDIO_TYPES if kind == "audio" else self.VIDEO_TYPES
+        ext = Path(filename).suffix.lower()
+        if ext not in types:
+            raise ComfyError(f"{ext or 'this file type'} is not supported here; use one of "
+                             f"{', '.join(sorted(types))}")
+        name = f"boss-{uuid.uuid4().hex[:12]}{ext}"
+        try:
+            r = await self._http().post(
+                "/upload/image",
+                files={"image": (name, data, types[ext])},
+                data={"overwrite": "true", "type": "input"},
+                timeout=300.0,
+            )
+        except Exception as e:
+            raise ComfyError(f"could not upload the {kind} to ComfyUI: {type(e).__name__}: {e}") from e
+        if r.status_code >= 400:
+            raise ComfyError(f"ComfyUI refused the {kind} (HTTP {r.status_code}): {r.text[:300]}")
         info = r.json() if r.content else {}
         sub = info.get("subfolder") or ""
         got = info.get("name") or name

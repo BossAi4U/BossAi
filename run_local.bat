@@ -1,6 +1,6 @@
 @echo off
 REM ============================================================
-REM  BOSS AI MODEL V8 - local preview on a Windows laptop
+REM  BOSS AI MODEL V2 - local preview on a Windows laptop
 REM  Double-click this file. It opens the dashboard at
 REM  http://127.0.0.1:8713  (login: admin / admin123)
 REM  No GPU needed. Chat answers need Ollama for Windows

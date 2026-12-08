@@ -1,5 +1,5 @@
-# BOSS AI MODEL V8 — evaluation golden set
-# Build By Ali Raja
+# BOSS AI MODEL V2 — evaluation golden set
+# Build By @Ali
 #
 # Section 18 of the spec. This file decides whether collective mode is actually
 # better than your best single model. It is the most important file in the

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#  BOSS AI MODEL V8 — studio.sh       Build By Ali Raja
+#  BOSS AI MODEL V2 — studio.sh       Build By @Ali
 #
 #  Character Studio + Story Studio add-ons for the hidden video engine.
 #  Needs the video engine first (Video Studio → Setup video).

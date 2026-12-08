@@ -79,8 +79,8 @@ def test_dashboard_page_is_served_and_self_contained(api):
     r = client.get("/dashboard")
     assert r.status_code == 200
     html = r.text
-    assert "BOSS AI MODEL V8" in html
-    assert "Build By Ali Raja" in html
+    assert "BOSS AI MODEL V2" in html
+    assert "Build By @Ali" in html
 
     external = re.findall(r'(?:src|href)\s*=\s*["\'](https?://[^"\']+)', html)
     assert not external, f"the dashboard pulls external resources: {external}"
@@ -91,7 +91,7 @@ def test_dashboard_js_is_served(api):
     client, _, _, _ = api
     r = client.get("/static/dashboard.js")
     assert r.status_code == 200
-    assert "Build By Ali Raja" in r.text
+    assert "Build By @Ali" in r.text
 
 
 def test_dashboard_page_contains_no_data_and_needs_no_auth(api):
@@ -134,7 +134,7 @@ def test_metrics_reports_unreadable_gpu_as_unavailable_not_zero(api):
     # it must NOT claim a total or a usage figure it cannot read
     assert gpu.get("vram_total_mb") in (None, 0)
     assert "vram_used_mb" not in gpu or gpu["vram_used_mb"] in (None, 0)
-    assert d["build_by"] == "Ali Raja"
+    assert d["build_by"] == "@Ali"
 
 
 def test_metrics_includes_real_host_numbers(api):

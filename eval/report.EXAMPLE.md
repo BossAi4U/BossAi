@@ -16,9 +16,9 @@
 
 ---
 
-# BOSS AI MODEL V8 — Evaluation Report
+# BOSS AI MODEL V2 — Evaluation Report
 
-**Build By Ali Raja**
+**Build By @Ali**
 
 Generated 2026-11-22 06:50 UTC · engine v3.1.0 · 52 runs in 0.0 min
 

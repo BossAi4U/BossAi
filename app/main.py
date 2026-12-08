@@ -1,6 +1,6 @@
 """
-BOSS AI MODEL V8 — FastAPI application
-Build By Ali Raja
+BOSS AI MODEL V2 — FastAPI application
+Build By @Ali
 
 Section 13. A thin HTTP layer over Engine. All the logic lives in the engine so
 it can be driven from tests, the eval harness and job workers without HTTP.
@@ -15,6 +15,7 @@ import json
 import logging
 import logging.handlers
 import os
+import re
 import sys
 import time
 from contextlib import asynccontextmanager
@@ -43,6 +44,7 @@ from app.schemas import (
     OpenAIChatRequest,
 )
 from app.multimodal.base import Capability, CapabilityUnavailable
+from app.multimodal.media import VideoAdapter
 from app.security import RedactingFilter, ValidationError, validate_prompt_size
 from app.model_hub import ModelHub
 
@@ -50,8 +52,8 @@ log = logging.getLogger("boss")
 
 BANNER = r"""
   ╔══════════════════════════════════════════════════════════════╗
-  ║   BOSS AI MODEL V8  —  Collective Intelligence Engine        ║
-  ║   Build By Ali Raja                                          ║
+  ║   BOSS AI MODEL V2  —  Collective Intelligence Engine        ║
+  ║   Build By @Ali                                          ║
   ╚══════════════════════════════════════════════════════════════╝
 """
 
@@ -141,7 +143,7 @@ model_hub.on_ollama_model_ready = _model_pulled
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     print(BANNER)
-    log.info("starting BOSS AI MODEL V8 %s", settings.version)
+    log.info("starting BOSS AI MODEL V2 %s", settings.version)
     await engine.startup()
     if engine.startup_errors:
         for err in engine.startup_errors:
@@ -160,7 +162,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="BOSS AI Collective Intelligence Engine",
     version=settings.version,
-    description="One prompt. Multiple specialists. One intelligent answer. Build By Ali Raja.",
+    description="One prompt. Multiple specialists. One intelligent answer. Build By @Ali.",
     lifespan=lifespan,
 )
 
@@ -732,6 +734,208 @@ async def cancel_job(job_id: str, _: str = Depends(require_auth)):
             detail="job not found, or already finished — nothing to cancel",
         )
     return {"cancelled": True, "job_id": job_id}
+
+
+# ---------------------------------------------------------------------------
+# background: everything running, and what may be stopped from the dashboard
+# ---------------------------------------------------------------------------
+#
+# Only WORK can be stopped here (a queued job, an install, a download, a film
+# being rendered, a chat model parked in VRAM). The services BOSS AI needs —
+# this server, Ollama, the video engine, the tunnel, the watchdog — are listed
+# as protected and have no stop action at all, so one wrong click can't take
+# the app down. Programs on the GPU that are not BOSS AI are shown, never touched.
+
+_JOB_NAMES = {"video": "Video", "image": "Picture", "speak": "Voice (text to speech)",
+              "transcribe": "Speech to text", "vision": "Reading a picture", "agent": "Build / agent"}
+
+
+def _setups() -> list[tuple[str, str, Any, str]]:
+    out: list[tuple[str, str, Any, str]] = []
+    if engine.video is not None:
+        out.append(("video", "Installing the video engine (Wan 2.2)", engine.video, "/v1/video/setup/cancel"))
+    for name, s in engine.video_addons.items():
+        label = next((k.get("label") for k in _KNOWN_VIDEO_MODELS.values() if k.get("addon") == name), name)
+        out.append((f"addon-{name}", f"Installing {label}", s, f"/v1/video/addons/{name}/cancel"))
+    if engine.studio is not None:
+        out.append(("studio", "Installing Story Studio", engine.studio.setup, "/v1/studio/setup/cancel"))
+        out.append(("studio-best", "Installing Best quality (Wan 2.2 14B)", engine.studio.best,
+                    "/v1/studio/best/setup/cancel"))
+    return out
+
+
+def _fraction(pct: Any) -> float | None:
+    """0-100 (installs, downloads, films) -> 0-1, like queue jobs report."""
+    try:
+        return max(0.0, min(1.0, float(pct) / 100))
+    except (TypeError, ValueError):
+        return None
+
+
+def _processes_running(*needles: str) -> dict[str, bool | None]:
+    """For each needle: is a process with it in its command line running? None: unknown."""
+    try:
+        import psutil
+    except ImportError:
+        return {n: None for n in needles}
+    found = {n: False for n in needles}
+    try:
+        for p in psutil.process_iter(["cmdline", "name"]):
+            line = " ".join(p.info.get("cmdline") or []) or (p.info.get("name") or "")
+            for n in needles:
+                if n in line:
+                    found[n] = True
+    except Exception:  # noqa: BLE001 — permission errors etc.: unknown, not "off"
+        return {n: None for n in needles}
+    return found
+
+
+async def _ollama_up() -> bool:
+    try:
+        await engine.client.version()
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+async def _video_engine_up() -> bool | None:
+    if engine.video is None or not engine.video.installed:
+        return None
+    return await engine.video.engine_up()
+
+
+async def _background(light: bool = False) -> dict[str, Any]:
+    working: list[dict[str, Any]] = []
+
+    for j in engine.queue.list_jobs():
+        d = j.model_dump()
+        if d.get("status") not in ("queued", "running"):
+            continue
+        working.append({
+            "id": f"job:{d['job_id']}", "group": "job",
+            "title": _JOB_NAMES.get(d.get("kind"), d.get("kind") or "job"),
+            "status": d["status"], "progress": d.get("progress"),
+            "detail": d.get("current_step") or ("waiting in the queue" if d["status"] == "queued" else ""),
+            "elapsed_s": d.get("elapsed_s"),
+            "stop": {"url": f"/v1/jobs/{d['job_id']}/cancel", "label": "Cancel",
+                     "confirm": "Cancel this job? The GPU is released right away."},
+        })
+
+    for sid, title, s, url in _setups():
+        if not s.running_setup:
+            continue
+        st = s.state
+        working.append({
+            "id": f"setup:{sid}", "group": "install", "title": title, "status": "running",
+            "progress": _fraction(st.get("progress") or 0), "detail": st.get("message") or "",
+            "stop": {"url": url, "label": "Stop install",
+                     "confirm": "Stop this install? Downloaded files are kept — Install again resumes."},
+        })
+
+    for d in model_hub.job_list():
+        if d.get("status") not in ("queued", "downloading") or d.get("cancel_requested"):
+            continue
+        working.append({
+            "id": f"download:{d['job_id']}", "group": "download",
+            "title": f"Downloading {d.get('repo_id')}", "status": d["status"],
+            "progress": _fraction(d.get("progress")), "detail": d.get("message") or "",
+            "stop": {"url": f"/v1/model-hub/jobs/{d['job_id']}/cancel", "label": "Cancel",
+                     "confirm": "Cancel this download?"},
+        })
+
+    if engine.studio is not None:
+        rendering = [s for s in engine.studio.story_list()
+                     if s.get("status") in ("rendering", "assembling")]
+        for s in rendering:
+            joining = s.get("status") == "assembling"
+            working.append({
+                "id": f"story:{s['id']}", "group": "story", "title": f"Story Studio film: {s.get('title')}",
+                "status": "running", "progress": _fraction(s.get("progress")),
+                "detail": s.get("message") or "",
+                "stop": None if joining else {
+                    "url": f"/v1/studio/stories/{s['id']}/pause", "label": "Pause",
+                    "confirm": "Pause this film? Everything made so far is kept; press Make the "
+                               "video in Story Studio to carry on."},
+                "why_no_stop": "joining the clips into the film — almost done" if joining else None,
+            })
+        if engine.studio.busy and not rendering:
+            # drawing a character, training it, writing a story: these finish by themselves
+            working.append({"id": "studio:busy", "group": "story", "title": "Story Studio",
+                            "status": "running", "progress": None,
+                            "detail": engine.studio.busy, "stop": None,
+                            "why_no_stop": "finishes by itself; stopping it halfway would leave it broken"})
+
+    if light:
+        # the sidebar count, every few seconds: skip the process scan and Ollama calls
+        return {"working": working}
+
+    # every check at once, so the page answers in the time of the slowest one
+    loaded, ollama_ok, video_up, procs = await asyncio.gather(
+        engine.client.loaded_models(), _ollama_up(), _video_engine_up(),
+        asyncio.to_thread(_processes_running, "cloudflared", "watchdog.sh"))
+    g = engine.arbiter.snapshot()
+    in_use = {l.get("model") for l in (g.get("leases") or []) if l.get("model")}
+    models = []
+    for m in loaded:
+        name = m.get("name") or m.get("model")
+        busy = name in in_use
+        models.append({
+            "name": name, "vram_mb": round((m.get("size_vram") or 0) / 1048576) or None,
+            "in_use": busy, "expires_at": m.get("expires_at"),
+            "stop": None if busy else {"url": "/v1/background/unload", "body": {"model": name},
+                                       "label": "Unload",
+                                       "confirm": f"Free the GPU memory {name} uses? It loads again "
+                                                  "by itself with the next chat message."},
+        })
+
+    state = {True: "on", False: "off", None: "unknown"}
+    core = [
+        {"name": "BOSS AI server", "state": "on", "about": "this dashboard and the API",
+         "uptime_s": engine.monitor.uptime_s},
+        {"name": "Ollama — chat models", "state": "on" if ollama_ok else "off",
+         "about": "runs every chat model"},
+        {"name": "Video engine (ComfyUI)",
+         "state": "not installed" if video_up is None else ("on" if video_up else "off"),
+         "about": "renders every video; Video Studio has its own on/off button"},
+        {"name": "Public link (Cloudflare tunnel)",
+         "state": state[procs["cloudflared"]], "about": "the link you open the dashboard with"},
+        {"name": "Watchdog", "state": state[procs["watchdog.sh"]],
+         "about": "starts BOSS AI again if it stops"},
+    ]
+    others = [{"pid": p.get("pid"), "name": p.get("name"), "vram_mb": p.get("used_mb")}
+              for p in (g.get("processes") or [])
+              if not p.get("is_own") and "ollama" not in (p.get("name") or "").lower()
+              and "comfy" not in (p.get("name") or "").lower()]
+    return {
+        "working": working,
+        "models_in_vram": models,
+        "core": core,
+        "other_gpu_programs": others,
+        "gpu": {k: g.get(k) for k in ("available", "name", "vram_used_mb", "vram_total_mb",
+                                       "utilization_pct", "temperature_c")},
+        "leases": [{"model": l.get("model") or l.get("owner"), "type": l.get("lease_type"),
+                    "vram_mb": l.get("vram_mb")} for l in (g.get("leases") or [])],
+    }
+
+
+@app.get("/v1/background")
+async def background(light: bool = False, _: str = Depends(require_auth)):
+    """Everything running, which of it may be stopped, and what is protected."""
+    return await _background(light)
+
+
+@app.post("/v1/background/unload")
+async def background_unload(body: dict, _: str = Depends(require_auth)):
+    """Free the VRAM a chat model parks in; never while it is answering."""
+    name = str((body or {}).get("model") or "")
+    loaded = {m.get("name") or m.get("model") for m in await engine.client.loaded_models()}
+    if name not in loaded:
+        raise HTTPException(status_code=404, detail=f"{name or 'that model'} is not in GPU memory")
+    snap = engine.arbiter.snapshot()
+    if any(l.get("model") == name for l in (snap.get("leases") or [])):
+        raise HTTPException(status_code=409, detail=f"{name} is answering right now — try again when it is done")
+    await engine.client.unload(name)
+    return {"unloaded": name}
 
 
 @app.get("/v1/metrics")
@@ -1405,7 +1609,73 @@ async def multimodal_video(body: dict, _: str = Depends(require_auth)):
             body["image"] = await engine.comfy.upload_image(data, str(body.pop("image_name", "start.png")))
         except Exception as e:  # noqa: BLE001
             raise HTTPException(status_code=502, detail=str(e))
+    # Wan 2.2 S2V: a voice (`audio_b64`) — or `speech_text`, spoken by the Urdu
+    # voice when the job runs. Wan 2.2 Animate: a motion video (`motion_b64`).
+    for key, kind, field, what, limit_mb in (
+        ("audio_b64", "audio", "audio", "voice", 50),
+        ("motion_b64", "video", "motion", "motion video", 150),
+    ):
+        raw = body.pop(key, None)
+        if not raw:
+            continue
+        if not engine.media.available(Capability.VIDEO_GEN) or engine.comfy is None:
+            raise _unavailable("video_generation")
+        data = _b64_bytes(str(raw), what, limit_mb)
+        name = str(body.pop(f"{field}_name", None) or ("voice.wav" if kind == "audio" else "motion.mp4"))
+        types = engine.comfy.AUDIO_TYPES if kind == "audio" else engine.comfy.VIDEO_TYPES
+        if Path(name).suffix.lower() not in types:
+            raise HTTPException(status_code=422, detail=f"the {what} must be one of: "
+                                f"{', '.join(sorted(types))}")
+        try:
+            body[field], seconds = await _talk_upload(data, name, kind)
+        except HTTPException:
+            raise
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(status_code=502, detail=str(e))
+        if seconds:
+            body[f"{field}_seconds"] = seconds
+    if body.get("speech_text"):
+        body["speech_text"] = str(body["speech_text"]).strip()[:2000]
     return await _enqueue_media("video", Capability.VIDEO_GEN, body, priority=3)
+
+
+def _b64_bytes(raw: str, what: str, limit_mb: int) -> bytes:
+    if len(raw) > limit_mb * 1024 * 1024 * 4 // 3 + 64:
+        raise HTTPException(status_code=413, detail=f"the {what} is larger than {limit_mb} MB")
+    try:
+        b64 = raw.split(",", 1)[1] if raw.startswith("data:") else raw
+        return base64.b64decode(b64, validate=True)
+    except (ValueError, binascii.Error):
+        raise HTTPException(status_code=422, detail=f"the {what} is not valid base64")
+
+
+async def _talk_upload(data: bytes, name: str, kind: str) -> tuple[str, float | None]:
+    """
+    Put a voice or a motion video into the video engine. With ffmpeg on the
+    server (Story Studio uses it too) a motion video is first made 16 fps —
+    the speed Wan Animate works at, so the moves keep their real speed — and
+    cut to 48 s; the length of either is measured.
+    """
+    import tempfile
+
+    from app.studio import media_tools as mt
+
+    seconds: float | None = None
+    if mt.have_ffmpeg():
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / f"in{Path(name).suffix.lower()}"
+            src.write_bytes(data)
+            try:
+                if kind == "video":
+                    out = Path(td) / "motion.mp4"
+                    await mt.run(["ffmpeg", "-y", "-v", "error", "-i", str(src), "-t", "48",
+                                  "-vf", "fps=16", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                                  "-preset", "veryfast", "-c:a", "aac", str(out)], timeout=600)
+                    data, name, src = out.read_bytes(), "motion.mp4", out
+                seconds = await mt.duration(src)
+            except mt.MediaToolError as e:
+                raise HTTPException(status_code=422, detail=f"could not read the {kind} file: {e}")
+    return await engine.comfy.upload_media(data, name, kind), seconds
 
 
 # ---------------------------------------------------------------------------
@@ -1425,7 +1695,96 @@ async def video_status(_: str = Depends(require_auth)):
     st["workflows"] = sorted(n for n in (engine.comfy.list_workflows() if engine.comfy else {})
                              if "video" in n.lower() or "wan" in n.lower())
     st["video_available"] = engine.media.available(Capability.VIDEO_GEN)
+    st["models"] = _video_models(st["workflows"])
     return st
+
+
+# Video models Video Studio knows by name. A model is one family of workflows:
+# its "-t2v" (from text) and "-i2v" (from a start photo) files.
+#   addon:       installed from Video Studio (engine.video_addons[addon])
+#   studio_best: installed by Story Studio's "Add Best quality"
+#   long_render: what Story Studio uses for a 1-20 min film made with it
+#   needs:       "voice" (S2V) or "motion" (Animate): a photo plus that, always
+_KNOWN_VIDEO_MODELS = {
+    "wan22-video-14b-best": {"label": "Wan 2.2 14B · Best", "studio_best": True, "long_render": "best",
+                             "about": "Bigger Wan model: better motion and faces. Needs a start photo."},
+    "ltx25-video": {"label": "LTX-2.5 · with sound", "addon": "ltx", "size_gb": 40,
+                    "about": "Lightricks LTX-2.5 (22B): makes the video and its sound together. "
+                             "Best on a 32 GB+ GPU."},
+    "wan22-video-s2v-14b": {"label": "Wan 2.2 S2V 14B · talking photo", "addon": "s2v", "size_gb": 18,
+                            "needs": "voice",
+                            "about": "A photo + a voice become a talking video: lips, face and body "
+                                     "move with the words. Upload a voice, or type Urdu words for the "
+                                     "Urdu voice. The video is as long as the voice (up to ~48 s)."},
+    "wan22-video-animate-14b": {"label": "Wan 2.2 Animate 14B · copy moves", "addon": "animate",
+                                "size_gb": 21, "needs": "motion",
+                                "about": "A photo of a character + a motion video (dancing, talking, "
+                                         "walking…): the character makes the same moves and faces. "
+                                         "As long as the motion video (up to ~45 s)."},
+}
+
+
+def _video_family(name: str) -> str:
+    return re.sub(r"-(t2v|i2v)(?=-|$)", "", name)
+
+
+def _video_models(workflows: list[str]) -> list[dict]:
+    """
+    Every video model a user can pick in Video Studio besides Auto (the
+    bundled Wan 2.2 5B pair): one entry per family, with the workflow to use
+    without a photo (t2v) and with one (i2v), and whether its model files are
+    installed. Workflows a user adds to config/workflows show up too.
+    """
+    families: dict[str, dict] = {}
+    for name in workflows:
+        if name in VideoAdapter.AUTO_WORKFLOWS:
+            continue
+        fam = families.setdefault(_video_family(name), {"t2v": None, "i2v": None})
+        fam["i2v" if "i2v" in name.lower() else "t2v"] = name
+    out = []
+    for fid, fam in sorted(families.items()):
+        known = _KNOWN_VIDEO_MODELS.get(fid, {})
+        if known.get("needs"):                   # always from a photo
+            fam = {"t2v": None, "i2v": fam["i2v"] or fam["t2v"]}
+        addon = known.get("addon")
+        setup = engine.video_addons.get(addon) if addon else None
+        if known.get("studio_best"):
+            installed = bool(engine.studio is not None and engine.studio.best.installed)
+        elif addon:
+            installed = bool(setup is not None and setup.installed)
+        else:
+            installed = True                     # a workflow the user added by hand
+        entry = {"id": fid, "label": known.get("label") or fid.replace("-", " ").replace("_", " "),
+                 "about": known.get("about", ""), "t2v": fam["t2v"], "i2v": fam["i2v"],
+                 "installed": installed, "long_render": known.get("long_render"),
+                 "addon": addon, "size_gb": known.get("size_gb"), "needs": known.get("needs"),
+                 "install_hint": None if installed or addon else
+                 ("Add Best quality in Story Studio first" if known.get("studio_best") else None)}
+        if setup is not None:
+            entry["setup"] = {k: v for k, v in setup.state.items() if k != "log"}
+            entry["log"] = setup.state.get("log", [])[-12:]
+        out.append(entry)
+    return out
+
+
+@app.post("/v1/video/addons/{name}/setup")
+async def video_addon_setup(name: str, _: str = Depends(require_auth)):
+    setup = engine.video_addons.get(name)
+    if setup is None:
+        raise HTTPException(status_code=404, detail=f"no video model add-on named {name!r}")
+    try:
+        setup.start_setup()
+    except RuntimeError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    return {"status": "running", "poll": "/v1/video/status"}
+
+
+@app.post("/v1/video/addons/{name}/cancel")
+async def video_addon_cancel(name: str, _: str = Depends(require_auth)):
+    setup = engine.video_addons.get(name)
+    if setup is None:
+        raise HTTPException(status_code=404, detail=f"no video model add-on named {name!r}")
+    return {"cancelled": await setup.cancel_setup()}
 
 
 @app.post("/v1/video/setup")
@@ -1571,7 +1930,8 @@ async def studio_story_create(body: dict, _: str = Depends(require_auth)):
         script=str(b.get("script") or ""), characters=[str(c) for c in b.get("characters") or []],
         minutes=minutes, style=str(b.get("style") or "cartoon"),
         shape=str(b.get("shape") or "landscape"), quality=str(b.get("quality") or "standard"),
-        render=str(b.get("render") or "smart"), motion=str(b.get("motion") or "all"))
+        render=str(b.get("render") or "smart"), motion=str(b.get("motion") or "all"),
+        auto_render=bool(b.get("auto_render")))
 
 
 @app.get("/v1/studio/stories/{sid}")

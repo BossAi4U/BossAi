@@ -1,6 +1,6 @@
 """
-BOSS AI MODEL V8 — autopilot
-Build By Ali Raja
+BOSS AI MODEL V2 — autopilot
+Build By @Ali
 
 Run the installer once; the rest happens on its own.
 

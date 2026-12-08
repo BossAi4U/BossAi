@@ -1,6 +1,6 @@
 """
-BOSS AI MODEL V8 — vision adapter
-Build By Ali Raja
+BOSS AI MODEL V2 — vision adapter
+Build By @Ali
 
 Understanding an image, via an Ollama vision model (Qwen2.5-VL, Llava,
 MiniCPM-V, Gemma3...). This is the cheapest multimodal capability and the first

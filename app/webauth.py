@@ -1,6 +1,6 @@
 """
-BOSS AI MODEL V8 — dashboard login (username + password)
-Build By Ali Raja
+BOSS AI MODEL V2 — dashboard login (username + password)
+Build By @Ali
 
 The installer generates BOSS_ADMIN_USER (default "admin") and a random
 BOSS_ADMIN_PASSWORD in .env. When both are set, the dashboard shows a login

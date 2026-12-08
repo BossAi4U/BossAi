@@ -1,6 +1,6 @@
 """
-BOSS AI MODEL V8 — GPU Arbiter
-Build By Ali Raja
+BOSS AI MODEL V2 — GPU Arbiter
+Build By @Ali
 
 Section 6 of the spec. Nothing in this system touches the GPU without a lease
 from here.
@@ -115,6 +115,11 @@ class GpuArbiter:
         self._cond = asyncio.Condition()
         self._exclusive_waiting = 0
         self._queue_depth = 0
+        # Set by the engine: frees VRAM that is only *cached* (an idle video
+        # engine's models, chat models nobody is using) when a chat request does
+        # not fit. Called with the set of models that must stay loaded.
+        self.reclaim = None
+        self._reclaim_task: asyncio.Task | None = None
 
         self._oom_until = 0.0
         self._oom_count = 0
@@ -364,6 +369,8 @@ class GpuArbiter:
                         return lease
 
                     last_reason = reason
+                    if reason.startswith("VRAM budget"):
+                        self._start_reclaim(model)
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         self._stats["timeouts"] += 1
@@ -391,6 +398,22 @@ class GpuArbiter:
                 if is_exclusive:
                     self._exclusive_waiting -= 1
                     self._cond.notify_all()
+
+    def _start_reclaim(self, model: str | None) -> None:
+        """
+        Ask the engine to free cached VRAM, in the background (the HTTP calls
+        must not run under self._cond); the admission loop sees the freed
+        memory on its next poll. At most one at a time.
+        """
+        if self.reclaim is None or self._has_exclusive():
+            return                       # a video/image job is really using the GPU
+        if self._reclaim_task is not None and not self._reclaim_task.done():
+            return
+        keep = {l.model for l in self._leases.values() if not l.released and l.model}
+        if model:
+            keep.add(model)
+        log.info("VRAM is short for %s: freeing cached models (keeping %s)", model, sorted(keep))
+        self._reclaim_task = asyncio.create_task(self.reclaim(keep))
 
     async def release(self, lease: Lease | str) -> None:
         lease_id = lease if isinstance(lease, str) else lease.lease_id

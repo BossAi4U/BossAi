@@ -1,6 +1,6 @@
-# BOSS AI MODEL V8 — Collective Intelligence Engine
+# BOSS AI MODEL V2 — Collective Intelligence Engine
 
-**Build By Ali Raja**
+**Build By @Ali**
 
 One prompt. Multiple specialists. One intelligent answer.
 
@@ -654,7 +654,7 @@ tools/jq.py           tiny JSON reader for the shell scripts
 ---
 
 **BOSS AI — ONE PROMPT. MULTIPLE SPECIALISTS. ONE INTELLIGENT ANSWER.**
-**Build By Ali Raja**
+**Build By @Ali**
 
 ## Video Studio (Wan 2.2, controlled from the dashboard)
 

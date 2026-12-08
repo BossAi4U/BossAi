@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#  BOSS AI MODEL V8 — start.sh        Build By Ali Raja
+#  BOSS AI MODEL V2 — start.sh        Build By @Ali
 #  Usage: bash start.sh [--foreground]
 . "$(dirname "${BASH_SOURCE[0]}")/_common.sh"
 

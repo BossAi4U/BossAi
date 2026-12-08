@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#  BOSS AI MODEL V8 — healthcheck.sh  Build By Ali Raja
+#  BOSS AI MODEL V2 — healthcheck.sh  Build By @Ali
 #  Verifies the engine is ACTUALLY working, with a real inference.
 #  Exit 0 = healthy, 1 = degraded, 2 = broken.
 #  Usage: bash healthcheck.sh [--quick]   (--quick skips the real inference)

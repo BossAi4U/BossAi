@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-#  BOSS AI MODEL V8 — shared helpers for the lifecycle scripts
-#  Build By Ali Raja
+#  BOSS AI MODEL V2 — shared helpers for the lifecycle scripts
+#  Build By @Ali
 #
 #  Sourced, not executed.
 
@@ -28,7 +28,7 @@ head1(){ printf '\n%s%s%s\n' "${C_B}" "$*" "${C_0}"; }
 
 brand() {
   printf '%s' "${C_C}${C_B}"
-  printf '  BOSS AI MODEL V8  ·  Build By Ali Raja\n'
+  printf '  BOSS AI MODEL V2  ·  Build By @Ali\n'
   printf '%s\n' "${C_0}"
 }
 

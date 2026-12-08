@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# BOSS AI MODEL V8 — WAN 2.2 model installer for an EXISTING ComfyUI instance.
+# BOSS AI MODEL V2 — WAN 2.2 model installer for an EXISTING ComfyUI instance.
 # Safe/idempotent: never clones, upgrades, stops, or overwrites ComfyUI itself.
 set -Eeuo pipefail
 

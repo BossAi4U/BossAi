@@ -1,6 +1,6 @@
 /*
-  BOSS AI MODEL V8 — dashboard logic
-  Build By Ali Raja
+  BOSS AI MODEL V2 — dashboard logic
+  Build By @Ali
 
   Rules this file follows:
    * Every value shown comes from a real endpoint. A metric that cannot be read
@@ -139,9 +139,9 @@ function statusTag(s) {
 }
 function foot() {
   return el('div', { class: 'foot' }, [
-    el('span', { text: 'BOSS AI MODEL V8' }),
+    el('span', { text: 'BOSS AI MODEL V2' }),
     el('span', { text: '·' }),
-    el('b', { text: 'Build By Ali Raja' }),
+    el('b', { text: 'Build By @Ali' }),
     el('span', { text: '·' }),
     el('span', { id: 'foot-ver', text: S.health?.version ? `v${S.health.version}` : DASH }),
     el('span', { text: '·' }),
@@ -660,45 +660,143 @@ function escapeHtml(s) {
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-/* 3 ── JOBS ─────────────────────────────────────────────────────────── */
+/* 3 ── RUNNING NOW + JOBS ───────────────────────────────────────────── */
+/* Everything BOSS AI is doing in the background, in one place. Work (jobs,
+   installs, downloads, a film being made, a chat model parked in VRAM) has a
+   button to stop it. The core services the app needs have NO button here, so
+   a wrong click can never take BOSS AI down. */
 PANELS.jobs = async function () {
   const main = $('#main');
-  main.replaceChildren(el('h1', { text: 'Jobs' }),
-    el('p', { class: 'sub', text:
-      'Video, image, transcription and agent runs all go through the queue. '
-      + 'Cancel actually cancels: it aborts the work and releases the GPU lease.' }),
-    skeleton(3));
+  const sub = el('p', { class: 'sub', text:
+    'Everything BOSS AI is doing in the background. Work can be stopped here; '
+    + 'the core services the app needs are protected and have no stop button.' });
+  const box = el('div', {}, skeleton(3));
+  const hist = el('div');
+  main.replaceChildren(el('h1', { text: 'Running now' }), sub, box, hist);
+  await runningNow(box);
+  let reading = false;
+  const t = setInterval(async () => {
+    if (S.panel !== 'jobs' || !box.isConnected) { clearInterval(t); return; }
+    if (reading || document.hidden) return;   // never stack slow reads
+    reading = true;
+    try { await runningNow(box); } finally { reading = false; }
+  }, 4000);
 
   let d;
   try { d = await api('/v1/jobs'); }
-  catch (e) { main.replaceChildren(el('h1', { text: 'Jobs' }), empty('≡', 'Could not load jobs', e.message)); return; }
+  catch (e) { hist.replaceChildren(empty('≡', 'Could not load past jobs', e.message)); return; }
+  const past = (d.jobs || []).filter(j => !['queued', 'running'].includes(j.status));
+  hist.replaceChildren(el('h2', { text: `Finished jobs (${past.length})` }));
+  if (!past.length) hist.append(el('div', { class: 'card' },
+    el('div', { class: 'dim muted', text: 'Nothing has finished yet.' })));
+  for (const j of past.slice(0, 25)) hist.append(jobCard(j, false));
+  hist.append(foot());
+};
 
-  main.replaceChildren(el('h1', { text: 'Jobs' }),
-    el('p', { class: 'sub', text:
-      'Video, image, transcription and agent runs all go through the queue. '
-      + 'Cancel actually cancels: it aborts the work and releases the GPU lease.' }));
+function stopButton(stop, after) {
+  return el('button', { class: 'btn sm danger', type: 'button', text: stop.label, onclick: async ev => {
+    if (!confirm(stop.confirm)) return;
+    ev.target.disabled = true;
+    try {
+      await api(stop.url, { method: 'POST', body: stop.body ? JSON.stringify(stop.body) : undefined });
+      toast(`${stop.label}: done`, 'ok');
+    } catch (e) { toast(e.message, 'bad'); ev.target.disabled = false; }
+    after();
+  } });
+}
 
-  const jobs = d.jobs || [];
-  if (!jobs.length) {
-    main.append(empty('≡', 'No jobs yet',
-      'Queue one: <code>POST /v1/multimodal/video</code>, or ask for something to be '
-      + 'built in Chat with mode <code>agent</code>.'), foot());
+async function runningNow(box) {
+  let d;
+  try { d = await api('/v1/background'); }
+  catch (e) {
+    box.replaceChildren(el('div', { class: 'card' },
+      el('div', { class: 'dim', text: `Could not read what is running: ${e.message}` })));
     return;
   }
+  const again = () => runningNow(box);
+  const g = d.gpu || {};
+  const leases = d.leases || [];
+  const parts = [el('div', { class: 'card', style: 'margin-bottom:12px' }, [
+    el('div', { class: 'spread' }, [
+      el('div', { class: 'row' }, [el('span', { class: `led ${g.available ? 'ok' : ''}` }),
+        el('b', { text: g.name || 'GPU' })]),
+      el('span', { class: 'mono dim', text: g.available
+        ? `${gb(g.vram_used_mb)} / ${gb(g.vram_total_mb)} GB · ${num(g.utilization_pct, 0)}% busy`
+        : 'not readable here' }),
+    ]),
+    el('div', { class: 'h faint dim', style: 'margin-top:6px', text: leases.length
+      ? 'Using the GPU now: ' + leases.map(l =>
+        `${l.model} (${l.type === 'EXCLUSIVE' ? 'whole card' : 'shared'})`).join(', ')
+      : 'Nothing is using the GPU right now.' }),
+  ])];
 
-  const live = jobs.filter(j => ['queued', 'running'].includes(j.status));
-  const past = jobs.filter(j => !['queued', 'running'].includes(j.status));
-
-  if (live.length) {
-    main.append(el('h2', { text: `In flight (${live.length})` }));
-    for (const j of live) main.append(jobCard(j, true));
+  const work = d.working || [];
+  parts.push(el('h2', { text: `Working now (${work.length})` }));
+  if (!work.length) {
+    parts.push(el('div', { class: 'card' }, el('div', { class: 'dim muted',
+      text: 'Nothing is running in the background.' })));
   }
-  main.append(el('h2', { text: `Finished (${past.length})` }));
-  if (!past.length) main.append(el('div', { class: 'card' },
-    el('div', { class: 'dim muted', text: 'Nothing has finished yet.' })));
-  for (const j of past.slice(0, 25)) main.append(jobCard(j, false));
-  main.append(foot());
-};
+  for (const w of work) {
+    const pct = w.progress == null ? null : Math.round(w.progress * 100);
+    parts.push(el('div', { class: 'card', style: 'margin-bottom:10px' }, [
+      el('div', { class: 'spread' }, [
+        el('div', { class: 'row' }, [statusTag(w.status === 'downloading' ? 'running' : w.status),
+          el('b', { text: w.title })]),
+        w.stop ? stopButton(w.stop, again)
+          : el('span', { class: 'faint dim', text: w.why_no_stop || '' }),
+      ]),
+      pct === null ? null
+        : el('div', { class: 'meter', style: 'margin-top:9px' }, el('i', { class: 'used', style: `width:${pct}%` })),
+      el('div', { class: 'h faint dim', style: 'margin-top:6px;overflow-wrap:anywhere',
+        text: [pct === null ? null : `${pct}%`, w.detail, w.elapsed_s ? dur(w.elapsed_s) : null]
+          .filter(Boolean).join(' · ') }),
+    ]));
+  }
+
+  const models = d.models_in_vram || [];
+  parts.push(el('h2', { text: `Chat models in GPU memory (${models.length})` }));
+  if (!models.length) {
+    parts.push(el('div', { class: 'card' }, el('div', { class: 'dim muted',
+      text: 'No chat model is loaded — the GPU memory is free for video.' })));
+  }
+  for (const m of models) {
+    parts.push(el('div', { class: 'card', style: 'margin-bottom:10px' }, [
+      el('div', { class: 'spread' }, [
+        el('div', { class: 'row' }, [m.in_use ? tag('answering now', 'info') : tag('parked', ''),
+          el('b', { class: 'mono', style: 'overflow-wrap:anywhere', text: m.name })]),
+        m.stop ? stopButton(m.stop, again)
+          : el('span', { class: 'faint dim', text: 'wait until it is done' }),
+      ]),
+      el('div', { class: 'h faint dim', style: 'margin-top:6px', text:
+        [m.vram_mb ? `${gb(m.vram_mb)} GB of GPU memory` : null,
+          m.in_use ? 'answering a message right now' : 'kept ready for the next message']
+          .filter(Boolean).join(' · ') }),
+    ]));
+  }
+
+  parts.push(el('h2', { text: 'Core services — protected' }));
+  parts.push(el('div', { class: 'card', style: 'padding:0;overflow:auto' }, table(['Service', 'What it does', 'State'],
+    (d.core || []).map(c => [
+      el('div', { class: 'row' }, [el('span', { class: `led ${c.state === 'on' ? 'ok' : c.state === 'off' ? 'bad' : ''}` }),
+        el('span', { text: c.name })]),
+      el('span', { class: 'dim', text: c.about }),
+      tag(c.state === 'on' ? '🔒 on' : c.state, c.state === 'on' ? 'ok' : c.state === 'off' ? 'warn' : ''),
+    ]))));
+  parts.push(el('div', { class: 'h faint dim', style: 'margin-top:6px', text:
+    'BOSS AI needs these, so there is no stop button for them here. '
+    + 'The video engine can still be turned off on purpose in Video Studio.' }));
+
+  const others = d.other_gpu_programs || [];
+  if (others.length) {
+    parts.push(el('h2', { text: `Other programs on the GPU (${others.length})` }));
+    parts.push(el('div', { class: 'card', style: 'padding:0;overflow:auto' }, table(['PID', 'Program', 'GPU memory'],
+      others.map(p => [el('span', { class: 'mono-cell', text: String(p.pid) }), p.name || DASH,
+        p.vram_mb ? `${gb(p.vram_mb)} GB` : DASH]))));
+    parts.push(el('div', { class: 'h faint dim', style: 'margin-top:6px', text:
+      'Not part of BOSS AI — shown only, never stopped from here. A video waits until they free the card.' }));
+  }
+  box.replaceChildren(...parts);
+}
 
 function jobCard(j, liveish) {
   const pct = Math.round((j.progress || 0) * 100);
@@ -876,7 +974,7 @@ PANELS.build = async function () {
       el('button', { class: 'btn sm', text: 'Check sandbox', onclick: async ev => { ev.target.disabled = true; try { await api('/v1/agent/probe', {method:'POST'}); toast('Sandbox checked.', 'ok'); PANELS.build(); } catch(e) { toast(e.message, 'bad'); ev.target.disabled = false; } } })
     ]),
     el('div', { class: 'card' }, [
-      el('b', { text: 'V8 capabilities' }),
+      el('b', { text: 'V2 capabilities' }),
       el('div', { class: 'dim', style: 'margin-top:9px;line-height:1.9' }, [
         el('div', { text: '✓ Chat and model orchestration' }), el('div', { text: '✓ Agent planning and file generation' }),
         el('div', { text: '✓ Isolated execution when Docker is available' }), el('div', { text: '✓ ZIP project delivery' }),
@@ -1338,30 +1436,237 @@ function videoForm(vs, refresh, locked) {
     if (f.size > 20 * 1024 * 1024) { toast('That photo is larger than 20 MB', 'bad'); file.value = ''; return; }
     const rd = new FileReader();
     rd.onload = () => {
-      imgData = rd.result; imgName = f.name;
+      imgData = rd.result; imgName = f.name; showHint();
       preview.replaceChildren(el('img', { src: imgData, alt: 'start photo' }),
         el('div', {}, [el('div', { class: 'dim', text: f.name }),
           el('div', { class: 'faint dim', text: 'The video starts from this photo' }),
           el('button', { type: 'button', class: 'btn sm', style: 'margin-top:6px', text: 'Remove',
-            onclick: () => { imgData = null; imgName = null; preview.replaceChildren(); file.value = ''; } })]));
+            onclick: () => { imgData = null; imgName = null; preview.replaceChildren(); file.value = ''; showHint(); } })]));
     };
     rd.readAsDataURL(f);
   });
 
+  // Wan 2.2 S2V (talking photo) needs a voice: typed words spoken by the Urdu
+  // voice, or a voice file. Wan 2.2 Animate needs a motion video to copy.
+  const mediaSeconds = (src, tag) => new Promise(res => {
+    const e = document.createElement(tag);
+    e.preload = 'metadata';
+    e.onloadedmetadata = () => res(Number.isFinite(e.duration) ? e.duration : null);
+    e.onerror = () => res(null);
+    e.src = src;
+  });
+  const mediaPicker = (accept, limitMb, what, onPick) => {
+    const input = el('input', { type: 'file', accept, style: 'display:none' });
+    const info = el('span', { class: 'faint dim' });
+    const btn = el('button', { type: 'button', class: 'btn sm', text: `+ ${what}`, disabled: !!locked, onclick: () => input.click() });
+    input.addEventListener('change', () => {
+      const f = input.files[0]; if (!f) return;
+      if (f.size > limitMb * 1024 * 1024) { toast(`That ${what.toLowerCase()} is larger than ${limitMb} MB`, 'bad'); input.value = ''; return; }
+      info.textContent = `Reading ${f.name}…`;
+      const rd = new FileReader();
+      rd.onload = async () => {
+        const sec = await mediaSeconds(rd.result, accept.startsWith('audio') ? 'audio' : 'video');
+        onPick(rd.result, f.name, sec);
+        info.textContent = `${f.name}${sec ? ` · ${sec.toFixed(1)} s` : ''}`;
+      };
+      rd.readAsDataURL(f);
+    });
+    return el('div', { class: 'row' }, [btn, input, info]);
+  };
+  let voiceData = null, voiceName = null, voiceSec = null;
+  let motionData = null, motionName = null, motionSec = null;
+  const voiceMode = segPicker([['type', 'Type the words (Urdu voice)'], ['file', 'Upload a voice file']],
+    S.vVoiceMode || 'type', v => { S.vVoiceMode = v; drawTalk(); });
+  const speech = el('textarea', { rows: '3', class: 'vprompt', dir: 'auto',
+    placeholder: 'What should the person say? e.g. السلام علیکم، آج ہم آپ کو ایک نئی چیز دکھائیں گے' });
+  speech.value = S.vSpeech || '';
+  speech.addEventListener('input', () => { S.vSpeech = speech.value; });
+  const voiceFile = mediaPicker('audio/*', 50, 'Voice file', (d, n, s) => { voiceData = d; voiceName = n; voiceSec = s; });
+  const voiceBox = el('div', { style: 'margin-top:12px;display:none' }, [
+    el('label', { class: 'vlabel', text: 'Voice — the person speaks this' }), voiceMode.node, speech, voiceFile,
+    el('div', { class: 'faint dim', text: 'The video is as long as the voice (up to about 48 seconds). Lips, face and body follow the words.' }),
+  ]);
+  const motionFile = mediaPicker('video/*', 150, 'Motion video', (d, n, s) => { motionData = d; motionName = n; motionSec = s; });
+  const motionBox = el('div', { style: 'margin-top:12px;display:none' }, [
+    el('label', { class: 'vlabel', text: 'Motion video — the character copies these moves' }), motionFile,
+    el('div', { class: 'faint dim', text: 'Someone dancing, talking or walking, one person clearly visible. The result is as long as this video (up to about 45 seconds).' }),
+  ]);
+  function drawTalk() {
+    const m = modelOf(model.value);
+    voiceBox.style.display = m && m.needs === 'voice' ? '' : 'none';
+    motionBox.style.display = m && m.needs === 'motion' ? '' : 'none';
+    const typed = voiceMode.value !== 'file';
+    speech.style.display = typed ? '' : 'none';
+    voiceFile.style.display = typed ? 'none' : '';
+  }
+
   const size = segPicker([['1280x704', 'Landscape HD'], ['704x1280', 'Portrait HD'], ['832x480', 'Landscape fast'], ['480x832', 'Portrait fast']], S.vSize || '1280x704', v => { S.vSize = v; });
-  const length = segPicker([['49', '2 sec'], ['81', '3 sec'], ['121', '5 sec']], S.vLen || '81', v => { S.vLen = v; });
+  // Seconds = one clip. Minutes = a long film: Story Studio writes it scene by
+  // scene, renders every scene, adds the Urdu voice and joins it into one MP4,
+  // all by itself (auto_render), and carries on after a restart.
+  const hint = el('span', { class: 'faint dim' });
+  const isLong = v => String(v).startsWith('m');
+  const showHint = () => {
+    const v = length.value;
+    const m = modelOf(model.value);
+    drawModelBox(); drawTalk();
+    if (m && m.needs) {
+      const what = m.needs === 'voice' ? 'voice' : 'motion video';
+      hint.textContent = (!m.installed ? `${m.label} is not installed yet — see the box under Model. `
+        : (!imgData ? `Add the photo of the ${m.needs === 'voice' ? 'person' : 'character'} above. ` : ''))
+        + `One video as long as the ${what}; Length does not apply. It takes several minutes per 5 seconds.`;
+      gen.textContent = genText;
+      return;
+    }
+    const mNote = !m ? ''
+      : !m.installed ? ` ${m.label} is not installed yet — see the box under Model.`
+      : isLong(v) ? (m.long_render ? ` Made with ${m.label}.` : ` Long films use Wan 2.2 (5B); ${m.label} is for short clips.`)
+      : (!m.t2v && !imgData ? ` ${m.label} needs a start photo — add one above.`
+        : (!m.i2v && imgData ? ` ${m.label} works from text only — the start photo is not used.` : ''));
+    hint.textContent = (isLong(v)
+      ? `${v.slice(1)} min film: written scene by scene, rendered and joined into one MP4 with Urdu voice — automatically. `
+        + 'It takes hours on the GPU; you can close the browser. Watch it in Story Studio.'
+        + (imgData ? ' (The start photo is used for short clips only.)' : '')
+      : 'A 3-second HD clip takes a few minutes. Chat models are unloaded from VRAM while it renders.') + mNote;
+    gen.textContent = !isLong(v) ? genText
+      : `Make ${v.slice(1)} min video${locked ? ' (after setup)' : ''}`;
+  };
+  const length = segPicker([['49', '2 sec'], ['81', '3 sec'], ['121', '5 sec'],
+    ['m1', '1 min'], ['m5', '5 min'], ['m10', '10 min'], ['m20', '20 min']],
+    S.vLen || '81', v => { S.vLen = v; showHint(); });
   const quality = segPicker([['12', 'Fast'], ['20', 'Normal'], ['30', 'Best']], S.vSteps || '20', v => { S.vSteps = v; });
+  // Model: Auto = Wan 2.2 5B (text or photo). Every other video model is
+  // listed too (Wan 2.2 14B Best, LTX-2.5, workflows added by hand); one that
+  // is not installed yet shows how to install it in the box under the picker.
+  const models = (vs && vs.models) || [];
+  if (!models.some(m => m.id === S.vModel)) S.vModel = 'auto';
+  const modelOf = id => models.find(m => m.id === id) || null;
+  const model = segPicker([['auto', 'Wan 2.2 5B · Auto'],
+    ...models.map(m => [m.id, m.label + (m.installed ? '' : ' (install)')])],
+    S.vModel, v => { S.vModel = v; showHint(); });
+  const modelBox = el('div', { class: 'faint dim', style: 'margin-top:8px;display:grid;gap:6px' });
+  let pollT = null;
+  function drawModelBox() {
+    clearTimeout(pollT);
+    const m = modelOf(model.value);
+    if (!m) {
+      modelBox.replaceChildren(el('div', { text: 'Wan 2.2 TI2V 5B — from text, or from a start photo. Comes with Video Studio.' }));
+      return;
+    }
+    const st = m.setup || {};
+    const parts = [el('div', { text: m.about || '' })];
+    if (m.installed) {
+      parts.push(el('div', { text: '✓ installed' }));
+    } else if (m.addon && st.status === 'running') {
+      parts.push(el('div', { text: `Installing… ${st.progress || 0}% — ${st.message || ''}` }));
+      pollT = setTimeout(pollAddon, 4000);
+    } else if (m.addon) {
+      if (['failed', 'interrupted', 'cancelled'].includes(st.status)) {
+        parts.push(el('div', { style: 'color:var(--bad)', text: `Last try: ${st.error || st.message || st.status}` }));
+      }
+      if (m.addon === 'ltx') {
+        parts.push(el('div', {}, [
+          'LTX-2.5 is gated. Once: open ',
+          el('a', { href: 'https://huggingface.co/Lightricks/LTX-2.5', target: '_blank', rel: 'noopener', text: 'huggingface.co/Lightricks/LTX-2.5' }),
+          ' (logged in) and press “Agree and access”, make a Read token in ',
+          el('a', { href: 'https://huggingface.co/settings/tokens', target: '_blank', rel: 'noopener', text: 'your token settings' }),
+          ', then on the server run: ',
+          el('code', { text: "echo 'HF_TOKEN=hf_…' >> /workspace/BossAiModel/.env" }),
+        ]));
+      }
+      parts.push(el('div', {}, [el('button', { class: 'btn sm', type: 'button',
+        text: `Install ${m.label.split(' · ')[0]}${m.size_gb ? ` (~${m.size_gb} GB)` : ''}`,
+        onclick: async ev => {
+          ev.target.disabled = true;
+          try {
+            await api(`/v1/video/addons/${m.addon}/setup`, { method: 'POST' });
+            toast(`Installing ${m.label} on the GPU server…`, 'ok');
+            m.setup = { status: 'running', progress: 0, message: 'starting…' };
+            drawModelBox();
+          } catch (e) { toast(e.message, 'bad'); ev.target.disabled = false; }
+        } })]));
+    } else if (m.install_hint) {
+      parts.push(el('div', { text: m.install_hint }));
+    }
+    modelBox.replaceChildren(...parts);
+  }
+  async function pollAddon() {
+    if (!modelBox.isConnected) return;
+    let n = null;
+    try { n = await api('/v1/video/status'); } catch (_) {}
+    const fresh = n && (n.models || []).find(x => x.id === model.value);
+    const cur = modelOf(model.value);
+    if (!fresh || !cur) { pollT = setTimeout(pollAddon, 8000); return; }
+    Object.assign(cur, fresh);
+    if (fresh.installed) { toast(`${fresh.label} is ready`, 'ok'); refresh(); return; }
+    showHint();
+  }
+
+  async function makeLong(p, w, h) {
+    let st = null;
+    try { st = await api('/v1/studio/status'); } catch (_) {}
+    if (!st || !st.installed) {
+      toast('Long videos need Story Studio set up once (Urdu voice + joining). Opening it — press its Setup button.', 'bad');
+      go('story'); return;
+    }
+    const minutes = Number(length.value.slice(1));
+    const m = modelOf(model.value);
+    if (m && !m.installed) { toast(`${m.label} is not installed yet.`, 'bad'); return; }
+    const body = {
+      title: p.split(/\s+/).slice(0, 8).join(' ').slice(0, 80),
+      idea: p.slice(0, 4000), minutes,
+      shape: w >= h ? 'landscape' : 'portrait',
+      quality: { 12: 'fast', 20: 'standard', 30: 'high' }[quality.value] || 'standard',
+      style: 'realistic', auto_render: true,
+      render: (modelOf(model.value) || {}).long_render || 'smart',
+    };
+    await api('/v1/studio/stories', { method: 'POST', body: JSON.stringify(body) });
+    toast(`${minutes} min video started: writing scenes, then it renders and joins by itself.`, 'ok');
+    go('story');
+  }
 
   const jobBox = el('div', { class: 'vjob' });
   const canGo = !locked && running && vs.video_available;
   const genText = locked ? 'Generate video (after setup)' : 'Generate video';
   const gen = el('button', { class: 'btn primary vgo', text: genText, disabled: !canGo, onclick: async () => {
-    const p = prompt.value.trim();
+    const talk = (modelOf(model.value) || {}).needs || null;
+    let p = prompt.value.trim();
+    if (!p && talk) {
+      p = talk === 'voice' ? 'A person talks to the camera with natural lip movement and expressions'
+        : 'The character makes the same moves and expressions as in the motion video';
+    }
     if (!p) { toast('Write what the video should show first.', 'bad'); prompt.focus(); return; }
     const [w, h] = size.value.split('x').map(Number);
-    const body = { prompt: p, width: w, height: h, frames: Number(length.value), fps: 24, steps: Number(quality.value) };
-    if (imgData) { body.image_b64 = imgData; body.image_name = imgName; }
-    gen.disabled = true; gen.textContent = imgData ? 'Uploading photo…' : 'Sending…';
+    if (isLong(length.value) && !talk) {
+      gen.disabled = true; gen.textContent = 'Starting…';
+      try { await makeLong(p, w, h); } catch (e) { toast(e.message, 'bad'); }
+      gen.disabled = !canGo; showHint();
+      return;
+    }
+    const m = modelOf(model.value);
+    if (m && !m.installed) { toast(`${m.label} is not installed yet — see the box under Model.`, 'bad'); return; }
+    if (m && !m.t2v && !imgData) { toast(`${m.label} needs a start photo — press + Start photo.`, 'bad'); return; }
+    const usePhoto = !!imgData && (!m || !!m.i2v);
+    const frames = isLong(length.value) ? 81 : Number(length.value);
+    const body = { prompt: p, width: w, height: h, frames, fps: 24, steps: Number(quality.value) };
+    if (m) body.workflow = usePhoto ? m.i2v : m.t2v;
+    if (usePhoto) { body.image_b64 = imgData; body.image_name = imgName; }
+    if (talk === 'voice') {
+      if (voiceMode.value === 'file') {
+        if (!voiceData) { toast('Add the voice file first (+ Voice file).', 'bad'); return; }
+        body.audio_b64 = voiceData; body.audio_name = voiceName;
+        if (voiceSec) body.audio_seconds = voiceSec;
+      } else {
+        const t = speech.value.trim();
+        if (!t) { toast('Type the words the person should say.', 'bad'); speech.focus(); return; }
+        body.speech_text = t;
+      }
+    } else if (talk === 'motion') {
+      if (!motionData) { toast('Add the motion video first (+ Motion video).', 'bad'); return; }
+      body.motion_b64 = motionData; body.motion_name = motionName;
+      if (motionSec) body.motion_seconds = motionSec;
+    }
+    gen.disabled = true; gen.textContent = (imgData || voiceData || motionData) ? 'Uploading…' : 'Sending…';
     try {
       const r = await api('/v1/multimodal/video', { method: 'POST', body: JSON.stringify(body) });
       S.vJob = r.job_id;
@@ -1379,15 +1684,17 @@ function videoForm(vs, refresh, locked) {
     prompt,
     el('div', { class: 'row', style: 'margin-top:10px' }, [pick, file]),
     preview,
+    el('div', { style: 'margin-top:14px' }, [el('label', { class: 'vlabel', text: 'Model' }), model.node, modelBox]),
+    voiceBox, motionBox,
     el('div', { class: 'vopts' }, [
       el('div', {}, [el('label', { class: 'vlabel', text: 'Shape' }), size.node]),
       el('div', {}, [el('label', { class: 'vlabel', text: 'Length' }), length.node]),
       el('div', {}, [el('label', { class: 'vlabel', text: 'Quality' }), quality.node]),
     ]),
-    el('div', { class: 'row', style: 'margin-top:16px' }, [gen,
-      el('span', { class: 'faint dim', text: 'A 3-second HD clip takes a few minutes. Chat models are unloaded from VRAM while it renders.' })]),
+    el('div', { class: 'row', style: 'margin-top:16px' }, [gen, hint]),
     jobBox,
   ]);
+  showHint();
   return { node, jobBox };
 }
 
@@ -2274,7 +2581,7 @@ function homeHero(version) {
     el('div', { class: 'hbanner' }, [
       el('span', { class: 'rocket', text: '🚀' }),
       el('div', {}, [
-        el('div', { class: 't' }, [document.createTextNode('BOSS AI '), el('b', { text: 'V8' })]),
+        el('div', { class: 't' }, [document.createTextNode('BOSS AI '), el('b', { text: 'V2' })]),
         el('div', { class: 'd', text: 'Smarter • Faster • More Powerful' }),
         el('div', { class: 'v faint', text: version ? `v${version}` : '' }),
       ]),
@@ -2423,6 +2730,11 @@ async function refreshHeader() {
     $('#p-queue').textContent = String(q);
     $('#p-jobs').textContent = String(a);
     $('#nb-jobs').textContent = String(q + a);
+  } catch { /* ignore */ }
+  try {
+    // the sidebar count: every piece of background work, not only queue jobs
+    const b = await api('/v1/background?light=1');
+    $('#nb-jobs').textContent = String((b.working || []).length);
   } catch { /* ignore */ }
 }
 

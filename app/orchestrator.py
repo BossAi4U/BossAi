@@ -1,6 +1,6 @@
 """
-BOSS AI MODEL V8 — parallel orchestrator
-Build By Ali Raja
+BOSS AI MODEL V2 — parallel orchestrator
+Build By @Ali
 
 Section 7. Runs the chosen specialists, concurrently where the arbiter allows,
 and collects their results with honest per-model status.

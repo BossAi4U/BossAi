@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#  BOSS AI MODEL V8 — studio_best.sh       Build By Ali Raja
+#  BOSS AI MODEL V2 — studio_best.sh       Build By @Ali
 #
 #  "Best quality" for Story Studio: Wan 2.2 image-to-video 14B (fp8, two
 #  experts: high-noise + low-noise) with the lightx2v 4-step LoRAs, so the

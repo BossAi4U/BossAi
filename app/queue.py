@@ -1,6 +1,6 @@
 """
-BOSS AI MODEL V8 — job queue
-Build By Ali Raja
+BOSS AI MODEL V2 — job queue
+Build By @Ali
 
 Section 7.2. Everything that takes minutes goes through here: video and image
 generation, debate rounds, model measurement, agent runs, training jobs.

@@ -1,6 +1,6 @@
 """
-BOSS AI MODEL V8 — security
-Build By Ali Raja
+BOSS AI MODEL V2 — security
+Build By @Ali
 
 Section 16. Auth, rate limiting, input validation, log redaction.
 

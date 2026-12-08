@@ -1,6 +1,6 @@
 """
-BOSS AI MODEL V8 — judge
-Build By Ali Raja
+BOSS AI MODEL V2 — judge
+Build By @Ali
 
 Scores an answer against that prompt's own rubric.
 

@@ -1,6 +1,6 @@
 """
-BOSS AI MODEL V8 — agent sandbox
-Build By Ali Raja
+BOSS AI MODEL V2 — agent sandbox
+Build By @Ali
 
 Section 25.5. This is the single most dangerous component in the whole project,
 so it is built first and it fails closed.
