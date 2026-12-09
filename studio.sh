@@ -55,8 +55,7 @@ fetch() {   # url dest size-for-progress  pct-from pct-to
   if [ -s "$dest" ]; then ok "$(basename "$dest") already downloaded"; return 0; fi
   mkdir -p "$(dirname "$dest")"; part="${dest}.part"
   info "downloading $(basename "$dest") ($(gb "$size") GB)"
-  curl -fL --retry 5 --retry-delay 5 -C - -s ${HF_TOKEN:+-H "Authorization: Bearer ${HF_TOKEN}"} \
-    -o "$part" "$url" &
+  fetch_resume "$url" "$part" "$size" &
   pid=$!
   while kill -0 "$pid" 2>/dev/null; do
     cur="$(stat -c %s "$part" 2>/dev/null || echo 0)"
@@ -103,7 +102,7 @@ setup() {
   # 2. IP-Adapter nodes for ComfyUI
   progress 61 "adding the IP-Adapter nodes"
   if [ ! -d "${CDIR}/custom_nodes/ComfyUI_IPAdapter_plus" ]; then
-    git clone --depth 1 https://github.com/cubiq/ComfyUI_IPAdapter_plus.git \
+    git_net clone --depth 1 https://github.com/cubiq/ComfyUI_IPAdapter_plus.git \
       "${CDIR}/custom_nodes/ComfyUI_IPAdapter_plus" || die "could not download ComfyUI_IPAdapter_plus"
   fi
   ok "IP-Adapter nodes present"
@@ -114,7 +113,7 @@ setup() {
   ( fetch "$(cut -d'|' -f1 <<<"${FILES[3]}")" "${CDIR}/models/$(cut -d'|' -f2 <<<"${FILES[3]}")" "$(cut -d'|' -f3 <<<"${FILES[3]}")" 62 62 ) \
     || warn "the upscaler did not download — Fast HD mode will scale with ffmpeg instead"
   if [ ! -d "$RIFE_DIR" ]; then
-    git clone --depth 1 https://github.com/Fannovel16/ComfyUI-Frame-Interpolation.git "$RIFE_DIR" \
+    git_net clone --depth 1 https://github.com/Fannovel16/ComfyUI-Frame-Interpolation.git "$RIFE_DIR" \
       || warn "could not download ComfyUI-Frame-Interpolation — clips will be made at full frame rate"
   fi
   if [ -d "$RIFE_DIR" ]; then
@@ -140,14 +139,15 @@ setup() {
   mkdir -p "$SDIR"
   if [ ! -f "${KOHYA}/sdxl_train_network.py" ]; then
     rm -rf "${KOHYA}.tmp"
-    git clone --depth 1 https://github.com/kohya-ss/sd-scripts.git "${KOHYA}.tmp" \
+    git_net clone --depth 1 https://github.com/kohya-ss/sd-scripts.git "${KOHYA}.tmp" \
       || die "could not download sd-scripts from GitHub"
     mv "${KOHYA}.tmp" "$KOHYA"
   fi
   [ -x "$SPY" ] || python3 -m venv "$SVENV" || die "could not create the trainer's Python environment"
   "$SPY" -m pip install -q --upgrade pip >/dev/null 2>&1 || true
   if ! "$SPY" -c 'import torch,sys; sys.exit(0 if torch.cuda.is_available() else 1)' >/dev/null 2>&1; then
-    "$SPY" -m pip install --no-cache-dir -q torch torchvision \
+    with_heartbeat 63 "installing PyTorch for the character trainer (about 3 GB)" \
+      "$SPY" -m pip install --no-cache-dir -q torch torchvision \
       --index-url https://download.pytorch.org/whl/cu128 \
       || die "could not install PyTorch for the trainer"
   fi

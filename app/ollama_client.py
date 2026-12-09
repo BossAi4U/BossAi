@@ -132,6 +132,60 @@ class StreamChunk:
     final: GenerationResult | None = None
 
 
+class ThinkStripper:
+    """
+    Keeps a model's chain of thought out of the answer.
+
+    Newer Ollama puts it in `message.thinking` (never read here). Older builds, and some
+    templates, write it inline as <think> ... </think> at the very START of the answer; that
+    block is dropped. Text that merely mentions the tag later on is left alone. If the answer
+    was cut off inside the block, nothing is left, which the callers treat as an empty answer.
+    """
+
+    OPEN, CLOSE = "<think>", "</think>"
+
+    def __init__(self) -> None:
+        self._buf = ""
+        self._mode = "start"        # start (undecided) -> inside -> through
+        self._lead = False          # just left the block: skip the blank lines after it
+
+    def feed(self, text: str) -> str:
+        self._buf += text
+        out = ""
+        while True:
+            if self._mode == "start":
+                head = self._buf.lstrip()
+                if len(head) < len(self.OPEN) and self.OPEN.startswith(head):
+                    return out                      # could still become "<think>": wait
+                if head.startswith(self.OPEN):
+                    self._buf, self._mode = head[len(self.OPEN):], "inside"
+                    continue
+                self._mode = "through"
+            elif self._mode == "inside":
+                i = self._buf.find(self.CLOSE)
+                if i < 0:
+                    keep = len(self.CLOSE) - 1      # a half-seen "</think>" may be in the tail
+                    self._buf = self._buf[-keep:]
+                    return out
+                self._buf = self._buf[i + len(self.CLOSE):]
+                self._mode, self._lead = "through", True
+            else:
+                text, self._buf = self._buf, ""
+                if self._lead:
+                    text = text.lstrip()
+                    self._lead = self._lead and not text
+                return out + text
+
+    def finish(self) -> str:
+        """What is left when the stream ends (nothing if it ended inside the block)."""
+        if self._mode == "inside":
+            self._buf = ""
+            return ""
+        out, self._buf = self._buf, ""
+        self._mode = "through"
+        return out
+
+
 class OllamaClient:
     """
     One client per process. Holds a pooled httpx.AsyncClient.
@@ -148,6 +202,20 @@ class OllamaClient:
         # card is making a video. Calls then ask Ollama for the CPU (num_gpu 0)
         # instead of pushing a running video out of memory.
         self.cpu_check: Callable[[], bool] | None = None
+
+        # Set by the engine: True for a model Ollama reports as thinking-capable and that is
+        # not an always-thinking reasoning model. Only such a model is sent think=false (a
+        # model without a thinking mode can answer HTTP 400 to the field), and only while
+        # cfg.think == "off".
+        self.thinking_model: Callable[[str], bool] | None = None
+
+    def _no_thinking(self, model: str) -> bool:
+        if self.cfg.think != "off" or self.thinking_model is None:
+            return False
+        try:
+            return bool(self.thinking_model(model))
+        except Exception:  # noqa: BLE001 — never let this break a chat
+            return False
 
     # how long a model answered on the CPU stays in RAM: short, because the
     # video engines need the RAM while every card is busy
@@ -449,6 +517,8 @@ class OllamaClient:
             body["options"]["num_gpu"] = 0
             body["keep_alive"] = self.CPU_KEEP_ALIVE
             log.info("every GPU is making a video — %s answers on the CPU", model)
+        if self._no_thinking(model):
+            body["think"] = False
         if images:
             # Ollama attaches images to the last user message
             for m in reversed(body["messages"]):
@@ -460,6 +530,7 @@ class OllamaClient:
         ttft_ms: int | None = None
         parts: list[str] = []
         final_raw: dict[str, Any] = {}
+        strip = ThinkStripper()
 
         try:
             async with client.stream(
@@ -482,7 +553,8 @@ class OllamaClient:
                         continue
                     if obj.get("error"):
                         raise _classify(str(obj["error"]), status=None, model=model)
-                    delta = (obj.get("message") or {}).get("content") or ""
+                    # "message.thinking" (the model's thoughts) is deliberately never read
+                    delta = strip.feed((obj.get("message") or {}).get("content") or "")
                     if delta:
                         if ttft_ms is None:
                             ttft_ms = int((time.monotonic() - t0) * 1000)
@@ -491,6 +563,10 @@ class OllamaClient:
                     if obj.get("done"):
                         final_raw = obj
                         break
+            tail = strip.finish()
+            if tail:
+                parts.append(tail)
+                yield StreamChunk(delta=tail)
         except asyncio.CancelledError:
             raise
         except httpx.TimeoutException as e:

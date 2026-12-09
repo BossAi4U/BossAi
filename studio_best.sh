@@ -33,8 +33,7 @@ fetch() {   # url dest size pct-from pct-to
   if [ -s "$dest" ]; then ok "$(basename "$dest") already downloaded"; return 0; fi
   mkdir -p "$(dirname "$dest")"; part="${dest}.part"
   info "downloading $(basename "$dest") ($(gb "$size") GB)"
-  curl -fL --retry 5 --retry-delay 5 -C - -s ${HF_TOKEN:+-H "Authorization: Bearer ${HF_TOKEN}"} \
-    -o "$part" "$url" &
+  fetch_resume "$url" "$part" "$size" &
   pid=$!
   while kill -0 "$pid" 2>/dev/null; do
     cur="$(stat -c %s "$part" 2>/dev/null || echo 0)"

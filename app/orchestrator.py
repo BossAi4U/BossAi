@@ -26,6 +26,7 @@ import time
 from typing import Any, AsyncIterator
 
 from app.config import OllamaCfg, OrchestratorCfg
+from app.deliverables import files_note_for
 from app.model_registry import ModelRegistry
 from app.ollama_client import (
     OllamaClient,
@@ -112,7 +113,7 @@ class Orchestrator:
     def _messages_for(
         self, role: str, messages: list[dict[str, str]], decision: RoutingDecision
     ) -> list[dict[str, str]]:
-        system = self._system_for(role, decision)
+        system = self._system_for(role, decision) + files_note_for(messages)
         # Respect a system message the caller already set, rather than fighting it.
         if messages and messages[0].get("role") == "system":
             merged = messages[0]["content"].rstrip() + "\n\n" + system

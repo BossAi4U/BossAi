@@ -90,6 +90,14 @@ async function api(path, opts = {}) {
   return body;
 }
 
+// A page that refreshes itself builds the new view off-screen (`stage`) and puts it in place in
+// one step, keeping the scroll position — no skeleton flash, no jump to the top, no blink.
+function swapInPlace(live, stage) {
+  const top = live.scrollTop, y = window.scrollY;
+  live.replaceChildren(...stage.childNodes);
+  live.scrollTop = top;
+  window.scrollTo(window.scrollX, y);
+}
 function skeleton(rows = 3) {
   return el('div', { class: 'card' },
     Array.from({ length: rows }, (_, i) =>
@@ -159,10 +167,10 @@ function gpuCards(g) {
 function statusTag(s) {
   const k = { ok: 'ok', done: 'ok', running: 'info', queued: '', pending: '',
     failed: 'bad', error: 'bad', oom: 'bad', empty: 'warn', timeout: 'warn',
-    truncated: 'warn', cancelled: 'warn', skipped: 'warn', degraded: 'warn' }[s] ?? '';
+    truncated: 'warn', cancelled: 'warn', skipped: 'warn', degraded: 'warn', stopping: 'warn' }[s] ?? '';
   // colour is never the only signal: the word is always there too
   const icon = { ok: '✓', done: '✓', failed: '✕', error: '✕', oom: '✕',
-    running: '◌', queued: '·', timeout: '!', empty: '!', truncated: '!',
+    running: '◌', stopping: '◌', queued: '·', timeout: '!', empty: '!', truncated: '!',
     cancelled: '!', skipped: '!' }[s] ?? '·';
   return el('span', { class: `tag ${k}`, text: `${icon} ${s}` });
 }
@@ -477,6 +485,153 @@ function chatHistory() {
   return msgs.map(({ role, content }) => ({ role, content }));
 }
 
+/* ── files in a chat answer ──────────────────────────────────────────────
+   Every fenced code block of an answer can be downloaded as a file, and all of them together as
+   one ZIP — built right here in the browser, so it works with any model and needs nothing on the
+   server. The server only asks the model to name each file (app/deliverables.py). This block has
+   no DOM or page state, so tests run it on its own (tests/test_chat_files.py). */
+const WANTS_FILES = /\b(?:zip|zipped|archive|download|downloadable|files?|project|folder)\b|\.zip\b|فائل|زپ|ذپ/i;
+const LANG_EXT = { python: 'py', py: 'py', javascript: 'js', js: 'js', node: 'js', typescript: 'ts', ts: 'ts',
+  tsx: 'tsx', jsx: 'jsx', html: 'html', css: 'css', json: 'json', bash: 'sh', sh: 'sh', shell: 'sh', zsh: 'sh',
+  powershell: 'ps1', ps1: 'ps1', bat: 'bat', cmd: 'bat', sql: 'sql', yaml: 'yml', yml: 'yml', toml: 'toml',
+  xml: 'xml', markdown: 'md', md: 'md', csv: 'csv', java: 'java', kotlin: 'kt', go: 'go', rust: 'rs', c: 'c',
+  cpp: 'cpp', 'c++': 'cpp', csharp: 'cs', cs: 'cs', php: 'php', ruby: 'rb', swift: 'swift', dart: 'dart',
+  ini: 'ini', text: 'txt', txt: 'txt', plaintext: 'txt' };
+// the last part needs an extension that has a letter in it ("app.config.json", ".env.example"; not "v1.2")
+const NAME_RE = /^(?:[\w@+\-]+(?:\.[\w@+\-]+)*\/)*(?:[\w@+\-]*(?:\.[\w@+\-]+)*\.[A-Za-z][A-Za-z0-9]{0,9}|Dockerfile|Makefile|LICENSE)$/;
+const MAX_CHAT_FILES = 60;
+
+// A safe relative path ("src/app.py"), or '' when this is not a file name.
+function cleanFileName(raw) {
+  let n = String(raw || '').trim().replace(/^[`"'*#>\s-]+|[`"'*:,;\s]+$/g, '').replace(/\\/g, '/');
+  n = n.replace(/^[A-Za-z]:\//, '').replace(/^\/+/, '');
+  n = n.split('/').filter(p => p && p !== '.' && p !== '..').join('/');
+  return n.length > 0 && n.length <= 120 && NAME_RE.test(n) ? n : '';
+}
+function nameFromInfo(info) {      // ```python title="app.py" · ```app.py · ```python:app.py
+  for (const tok of String(info || '').split(/[\s:=,]+/)) { const n = cleanFileName(tok); if (n && /[./]/.test(n)) return n; }
+  return '';
+}
+function nameFromLine(line) {      // File: app.py · **app.py** · ### app.py · Create `app.py`:
+  const s = String(line || '').trim();
+  if (!s || s.length > 160) return '';
+  const quoted = [...s.matchAll(/`([^`]+)`|\*\*([^*]+)\*\*/g)].map(m => m[1] || m[2]);
+  const bare = s.replace(/^(?:#+\s*|\d+[.)]\s*|[-*]\s+)/, '').replace(/^(?:file\s*name|filename|file|path)\s*[:=]?\s*/i, '');
+  for (const c of [...quoted, bare]) { const n = cleanFileName(c); if (n) return n; }
+  return '';
+}
+function nameFromFirstLine(line) { // # file: app.py · // file: app.js · <!-- file: index.html -->
+  const m = /^\s*(?:#|\/\/|--|<!--|\/\*)\s*(?:file\s*name|filename|file|path)\s*[:=]\s*(.+?)\s*(?:-->|\*\/)?\s*$/i.exec(line || '');
+  return m ? cleanFileName(m[1]) : '';
+}
+
+// The files of one answer: [{name, text, named}]. A block counts when it has a file name, or the
+// user asked for files, or it is a real piece of code (8+ lines) — not a one-line example.
+function extractFiles(text, asked) {
+  const lines = String(text || '').split('\n');
+  const out = [], used = new Set();
+  let unnamed = 0;
+  for (let i = 0; i < lines.length && out.length < MAX_CHAT_FILES;) {
+    const open = /^\s*`{3,}([^`]*)$/.exec(lines[i]);
+    if (!open) { i++; continue; }
+    const info = open[1].trim(), body = [];
+    let j = i + 1;
+    while (j < lines.length && !/^\s*`{3,}\s*$/.test(lines[j])) body.push(lines[j++]);
+    let before = '';
+    for (let k = i - 1; k >= 0 && k >= i - 3; k--) { if (lines[k].trim()) { before = lines[k]; break; } }
+    let name = nameFromInfo(info) || nameFromLine(before) || nameFromFirstLine(body[0]);
+    const content = body.join('\n').replace(/\s+$/, '');
+    i = j + 1;
+    if (!content) continue;
+    const named = !!name;
+    if (!named && !asked && body.length < 8) continue;
+    if (!named) {
+      const ext = LANG_EXT[(info.split(/[\s:=,]+/)[0] || '').toLowerCase()] || 'txt';
+      name = `file-${++unnamed}.${ext}`;
+    }
+    let final = name, n = 1;
+    while (used.has(final.toLowerCase())) {
+      const dot = name.lastIndexOf('.'), at = dot > name.lastIndexOf('/') ? dot : name.length;
+      final = `${name.slice(0, at)}-${++n}${name.slice(at)}`;
+    }
+    used.add(final.toLowerCase());
+    out.push({ name: final, text: content + '\n', named });
+  }
+  return out;
+}
+
+// A ZIP of text files, stored (not compressed): small, and no library is needed.
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
+  return t;
+})();
+function crc32(bytes) {
+  let c = 0xFFFFFFFF;
+  for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 255] ^ (c >>> 8);
+  return (c ^ 0xFFFFFFFF) >>> 0;
+}
+function zipBytes(files, when) {
+  const enc = new TextEncoder(), parts = [], central = [];
+  const d = when || new Date();
+  const dosTime = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1);
+  const dosDate = (Math.max(0, d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
+  const u16 = v => [v & 255, (v >>> 8) & 255];
+  const u32 = v => [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 255];
+  let offset = 0;
+  for (const f of files) {
+    const name = enc.encode(f.name), data = enc.encode(f.text), crc = crc32(data);
+    const head = new Uint8Array([0x50, 0x4b, 3, 4, ...u16(20), ...u16(0x0800), ...u16(0), ...u16(dosTime), ...u16(dosDate),
+      ...u32(crc), ...u32(data.length), ...u32(data.length), ...u16(name.length), ...u16(0)]);
+    parts.push(head, name, data);
+    central.push({ name, crc, size: data.length, offset });
+    offset += head.length + name.length + data.length;
+  }
+  const dirStart = offset;
+  for (const c of central) {
+    const h = new Uint8Array([0x50, 0x4b, 1, 2, ...u16(20), ...u16(20), ...u16(0x0800), ...u16(0), ...u16(dosTime), ...u16(dosDate),
+      ...u32(c.crc), ...u32(c.size), ...u32(c.size), ...u16(c.name.length), ...u16(0), ...u16(0), ...u16(0), ...u16(0),
+      ...u32(0), ...u32(c.offset)]);
+    parts.push(h, c.name);
+    offset += h.length + c.name.length;
+  }
+  parts.push(new Uint8Array([0x50, 0x4b, 5, 6, 0, 0, 0, 0, ...u16(central.length), ...u16(central.length),
+    ...u32(offset - dirStart), ...u32(dirStart), 0, 0]));
+  let total = 0; for (const p of parts) total += p.length;
+  const all = new Uint8Array(total); let at = 0;
+  for (const p of parts) { all.set(p, at); at += p.length; }
+  return all;
+}
+/* ── end of files in a chat answer ── */
+
+function saveBlob(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const a = el('a', { href: url, download: name });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+// Under an answer: one button per file and "Download all as .zip" (null: no code in the answer).
+function filesBar(body, asked) {
+  const files = extractFiles(body, asked);
+  if (!files.length) return null;
+  const SHOW = 12;
+  const now = new Date(), p2 = n => String(n).padStart(2, '0');       // the user's own clock, not UTC
+  const stamp = `${now.getFullYear()}${p2(now.getMonth() + 1)}${p2(now.getDate())}-${p2(now.getHours())}${p2(now.getMinutes())}`;
+  const chips = files.slice(0, SHOW).map(f => el('button', { class: 'btn sm', type: 'button',
+    title: `${f.text.length.toLocaleString()} characters`, text: `⬇ ${f.name}`,
+    onclick: () => saveBlob(new Blob([f.text], { type: 'text/plain;charset=utf-8' }), f.name.split('/').pop()) }));
+  return el('div', { class: 'filesbar', style: 'margin-top:10px;padding-top:9px;border-top:1px solid var(--line)' }, [
+    el('div', { class: 'faint dim', style: 'font-size:12px;margin-bottom:6px',
+      text: `${files.length} file${files.length === 1 ? '' : 's'} in this answer` }),
+    el('div', { class: 'row', style: 'flex-wrap:wrap;gap:6px' }, [
+      el('button', { class: 'btn primary sm', type: 'button', text: `⬇ Download ${files.length === 1 ? 'as' : 'all as'} .zip`,
+        onclick: () => saveBlob(new Blob([zipBytes(files)], { type: 'application/zip' }), `BOSS-AI-files-${stamp}.zip`) }),
+      ...chips,
+      files.length > SHOW ? el('span', { class: 'faint dim', text: `+${files.length - SHOW} more (all are in the ZIP)` }) : null,
+    ])]);
+}
+
 function renderChat() {
   const box = $('#msgs');
   if (!box) return;
@@ -487,8 +642,10 @@ function renderChat() {
       + 'to see the collective path and its trace.'));
     return;
   }
+  let lastAsk = '';
   for (const m of S.chat) {
     if (m.role === 'u') {
+      lastAsk = m.body || '';
       box.append(el('div', { class: 'msg u' }, [
         m.files?.length ? el('div', { class: 'attrow' }, m.files.map(f => attChip(f))) : null,
         el('div', { class: 'body', text: m.body })]));
@@ -500,6 +657,10 @@ function renderChat() {
         el('div', { class: 'sk', style: 'width:54%' })]));
     } else {
       kids.push(el('div', { class: 'body', text: m.body }));   // textContent
+      if (!m.error) { const fb = filesBar(m.body, WANTS_FILES.test(lastAsk)); if (fb) kids.push(fb); }
+      if (m.trace?.path === 'agent' && m.job_id && !m.error) kids.push(el('div', { style: 'margin-top:9px' },
+        el('button', { class: 'btn primary sm', type: 'button', text: 'Open Build Studio (download the ZIP there)',
+          onclick: () => go('build') })));
       if (m.degraded) kids.push(el('div', { style: 'margin-top:7px' }, tag('! degraded', 'warn')));
       if (m.trace) kids.push(traceView(m.trace));
       if (m.job_id && !m.error) kids.push(voteRow(m.job_id));
@@ -564,17 +725,29 @@ function voteRow(jobId) {
 }
 
 /* 2 ── GPU ──────────────────────────────────────────────────────────── */
-PANELS.gpu = async function () {
-  const main = $('#main');
-  main.replaceChildren(el('h1', { text: 'GPU monitor' }),
+// The metrics poll calls PANELS.gpu('silent') every 4 s: built off-screen, swapped in at once.
+PANELS.gpu = async function (how) {
+  const live = $('#main');
+  const gen = S.gpuGen = (S.gpuGen || 0) + 1;
+  if (how !== 'silent') return gpuBuild(live, live, true);
+  const stage = el('div');
+  await gpuBuild(live, stage, false);
+  if (gen !== S.gpuGen || S.panel !== 'gpu' || !document.body.contains(live) || !stage.firstChild) return;
+  swapInPlace(live, stage);
+};
+
+async function gpuBuild(live, main, first) {
+  if (first) main.replaceChildren(el('h1', { text: 'GPU monitor' }),
     el('p', { class: 'sub', text:
       'Live, from NVML. Nothing here is estimated — if a value cannot be read it '
       + 'shows as a dash, not a zero.' }), skeleton(4));
 
   let g;
   try { g = await api('/v1/gpu/leases'); }
-  catch (e) { main.replaceChildren(el('h1', { text: 'GPU monitor' }),
-    empty('▣', 'Could not read the GPU', e.message)); return; }
+  catch (e) {
+    if (!first) return;                 // a blip while refreshing: keep what is on screen, try again next time
+    main.replaceChildren(el('h1', { text: 'GPU monitor' }),
+      empty('▣', 'Could not read the GPU', e.message)); return; }
 
   main.replaceChildren(
     el('h1', { text: 'GPU monitor' }),
@@ -615,6 +788,15 @@ PANELS.gpu = async function () {
   ]);
 
   const hist = S.hist;
+  if (g.cards_capped) {
+    main.append(el('div', { class: 'card', style: 'border-color:var(--warn,var(--bad))' }, [
+      el('b', { text: `BOSS AI is using ${g.video_cards} of this machine's ${g.gpu_count} GPUs. ` }),
+      'The totals below count only those. Cause: ',
+      el('code', { text: `BOSS_VIDEO_CARDS=${g.video_cards}` }),
+      ' in the .env file. To use every GPU, delete that line and run ',
+      el('code', { text: 'bash restart.sh' }), '.',
+    ]));
+  }
   main.append(
     el('div', { class: 'grid g4' }, [
       stat('Utilization', num(g.utilization_pct), '%'),
@@ -676,7 +858,7 @@ PANELS.gpu = async function () {
     }
   }
   main.append(foot());
-};
+}
 
 function table(headers, rows) {
   return el('table', {}, [
@@ -1118,7 +1300,12 @@ PANELS.models = async function () {
   const libraryCards = el('div',{class:'mgrid'});
   // "Fits your GPU": compare the VRAM the catalog asks for with the card the
   // server actually has. No GPU reading → no badge, never a guess.
-  const gpuTotalGb = (S.health?.checks?.gpu?.vram_total_mb || 0) / 1024;
+  const gpuInfo = S.health?.checks?.gpu || {};
+  const gpuTotalGb = (gpuInfo.vram_total_mb || 0) / 1024;
+  // a video or picture is made on ONE card and never split over several: it has
+  // to fit the biggest single card, not the sum of all of them
+  const gpuCardGb = (gpuInfo.max_card_vram_mb || gpuInfo.vram_total_mb || 0) / 1024;
+  const onOneCard = m => m.category === 'video' || m.category === 'image';
   const needGb = m => { const x = /(\d+(?:\.\d+)?)\s*GB\s*VRAM/i.exec(m.requirements || ''); return x ? Number(x[1]) : null; };
   const pullJob = new Map();   // model_id -> live job, filled by renderJobs
   const renderCatalog=()=>{libraryCards.replaceChildren();const q=librarySearch.value.toLowerCase();const visible=catalog.filter(m=>(libCat==='all'||m.category===libCat)&&(!q||`${m.name} ${m.provider} ${m.description}`.toLowerCase().includes(q)));
@@ -1127,9 +1314,13 @@ PANELS.models = async function () {
       const job=pullJob.get(m.model_id);
       const live=job&&['queued','downloading'].includes(job.status);
       const need=needGb(m);
-      const fit=gpuTotalGb&&need!=null?(need<=gpuTotalGb+1?tag(`Fits ${Math.round(gpuTotalGb)} GB GPU`,'ok'):tag('Needs more VRAM','bad')):null;
+      const haveGb=onOneCard(m)?gpuCardGb:gpuTotalGb;
+      const fit=haveGb&&need!=null?(need<=haveGb+1?tag(`Fits ${Math.round(haveGb)} GB ${onOneCard(m)&&gpuCardGb<gpuTotalGb?'card':'GPU'}`,'ok'):tag(onOneCard(m)&&gpuCardGb<gpuTotalGb?`Too big for one ${Math.round(gpuCardGb)} GB card`:'Needs more VRAM','bad')):null;
       const status=done?tag('Installed','ok'):m.runtime_status==='ready'?tag('Runtime ready','info'):tag('Needs runtime','warn');
       const pct=live&&job.progress!=null?Math.max(0,Math.min(100,Number(job.progress))):null;
+      // video models: the engine itself, or an add-on (LTX-2.5, S2V, Animate) that needs the engine first
+      const vPath=m.addon&&m.engine_ready?`/v1/video/addons/${m.addon}/setup`:'/v1/video/setup';
+      const vLabel=!m.addon?'Setup video on GPU server':m.engine_ready?'Install on GPU server':'Set up the video engine first';
       libraryCards.append(el('article',{class:'card mcard'},[
         el('div',{class:'mhead'},[
           el('span',{class:'mono-badge',text:(m.name||'?').trim()[0].toUpperCase()}),
@@ -1142,9 +1333,9 @@ PANELS.models = async function () {
         el('div',{class:'mactions'},[
           m.method==='video_setup'
             ? (done?el('button',{class:'btn primary',text:'Open Video Studio',onclick:()=>go('media')})
-                :el('button',{class:'btn primary',text:'Setup video on GPU server',onclick:async ev=>{ev.target.disabled=true;ev.target.textContent='Starting…';try{await api('/v1/video/setup',{method:'POST'});toast('Video setup started — follow it in Video Studio','ok');}catch(e){if(!/already running/i.test(e.message)){toast(e.message,'bad');ev.target.disabled=false;ev.target.textContent='Setup video on GPU server';return;}}go('media');}}))
+                :el('button',{class:'btn primary',text:vLabel,onclick:async ev=>{ev.target.disabled=true;ev.target.textContent='Starting…';try{await api(vPath,{method:'POST'});toast('Setup started — follow it in Video Studio','ok');}catch(e){if(!/already running/i.test(e.message)){toast(e.message,'bad');ev.target.disabled=false;ev.target.textContent=vLabel;return;}}go('media');}}))
           :done?el('span',{class:'btn ready',text:'✓ Installed on server'})
-          :live?el('button',{class:'btn danger',text:'Cancel',onclick:async()=>{try{await api(`/v1/model-hub/jobs/${job.job_id}/cancel`,{method:'POST'});toast('Cancellation requested','info');}catch(e){toast(e.message,'bad');}}})
+          :live?el('button',{class:'btn danger',text:'Cancel',onclick:async()=>{try{await api(`/v1/model-hub/jobs/${job.job_id}/cancel`,{method:'POST'});toast('Download stopped','info');}catch(e){toast(e.message,'bad');}}})
           :el('button',{class:'btn primary',text:m.method==='ollama'?'Pull to GPU server':'Download to GPU server',onclick:async ev=>{const label=ev.target.textContent;ev.target.disabled=true;ev.target.textContent='Starting…';try{const j=await api('/v1/model-hub/install',{method:'POST',body:JSON.stringify({repo_id:m.model_id,method:m.method})});toast(`Download ${j.status}: ${m.name}`,'ok');PANELS.models();}catch(e){toast(e.message,'bad');ev.target.disabled=false;ev.target.textContent=label;}}}),
           el('button',{class:'btn',text:'Details',onclick:()=>alert(`${m.name}\nProvider: ${m.provider}\nModel ID: ${m.model_id}\nMethod: ${m.method}\nDownload size: ${m.size}\nHardware: ${m.requirements}\nRuntime: ${m.runtime_status}\n${m.compatibility}`)})])
       ]));}
@@ -1204,7 +1395,7 @@ PANELS.models = async function () {
           ?`${j.progress==null?'starting…':j.progress+'%'}${j.total_human?` · ${j.downloaded_human||'0 B'} of ${j.total_human}`:''} · ${j.message||j.status} · ollama`
           :`${j.progress==null?'Progress not reported':Math.round(j.progress)+'%'} · ${bytes(j.downloaded_bytes||0)}${j.total_human?' of '+j.total_human:''} downloaded ·${j.download_speed_bytes_sec?bytes(j.download_speed_bytes_sec)+'/s':'speed unavailable'} · ${j.files||0} files · ${j.method||'huggingface'}`}),
         j.error?el('p',{class:'faint',text:j.error}):null,
-        ['queued','downloading'].includes(j.status)?el('button',{class:'btn sm',text:'Cancel',onclick:async()=>{try{await api(`/v1/model-hub/jobs/${j.job_id}/cancel`,{method:'POST'});toast('Cancellation requested','info');}catch(e){toast(e.message,'bad');}}}):null,
+        ['queued','downloading'].includes(j.status)?el('button',{class:'btn sm',text:'Cancel',onclick:async()=>{try{await api(`/v1/model-hub/jobs/${j.job_id}/cancel`,{method:'POST'});toast('Download stopped','info');}catch(e){toast(e.message,'bad');}}}):null,
         ['failed','interrupted','cancelled'].includes(j.status)?el('button',{class:'btn sm',text:'Retry',onclick:async()=>{try{await api(`/v1/model-hub/jobs/${j.job_id}/retry`,{method:'POST'});toast('Retry queued','ok');PANELS.models();}catch(e){toast(e.message,'bad');}}}):null
       ]);
     setTimeout(renderJobs,0);
@@ -1233,7 +1424,7 @@ PANELS.models = async function () {
               const card=el('div',{class:'card'},[
                 el('div',{class:'row'},[el('strong',{text:repo}),tag('queued','warn')]),
                 el('p',{class:'faint dim',text:'Waiting for downloader…'}),
-                el('button',{class:'btn sm',text:'Cancel download',onclick:async()=>{try{await api(`/v1/model-hub/jobs/${job.job_id}/cancel`,{method:'POST'});toast('Cancellation requested','info');}catch(e){toast(e.message,'bad');}}})
+                el('button',{class:'btn sm',text:'Cancel download',onclick:async()=>{try{await api(`/v1/model-hub/jobs/${job.job_id}/cancel`,{method:'POST'});toast('Download stopped','info');}catch(e){toast(e.message,'bad');}}})
               ]);
               downloadJobs.prepend(card);
               const refreshJob=async()=>{
@@ -1464,6 +1655,18 @@ function videoForm(vs, refresh, locked) {
       } }),
   ]);
 
+  // more than one GPU: say how many cards can make clips, and that one clip uses one card
+  const cardsNote = (!locked && Array.isArray(vs.cards_up) && vs.cards_total > 1) ? (() => {
+    const up = vs.cards_up.length, all = vs.cards_total;
+    return el('div', { class: 'faint dim', style: 'margin:-4px 0 10px 2px;font-size:12px;line-height:1.5' }, [
+      el('span', { text: `${up} of ${all} GPUs can make videos now. ` }),
+      el('span', { text: 'One clip is made on one GPU (a single clip cannot be split over cards); '
+        + 'several clips at once, and the scenes of a 1–20 min film, are made side by side on all of them.' }),
+      up < all ? el('span', { style: 'display:block;color:var(--warn,#e0a030)',
+        text: `The other ${all - up} GPU(s) have no video engine running — on the server: bash video.sh start` }) : null,
+    ]);
+  })() : null;
+
   const prompt = el('textarea', { rows: '4', class: 'vprompt',
     placeholder: 'Describe the video — who or what, what happens, the camera and the light.\n'
       + 'e.g. A red sports car drifting on a wet neon street at night, slow motion, cinematic' });
@@ -1614,10 +1817,17 @@ function videoForm(vs, refresh, locked) {
           ' (logged in) and press “Agree and access”, make a Read token in ',
           el('a', { href: 'https://huggingface.co/settings/tokens', target: '_blank', rel: 'noopener', text: 'your token settings' }),
           ', then on the server run: ',
-          el('code', { text: "echo 'HF_TOKEN=hf_…' >> /workspace/BossAiModel/.env" }),
+          el('code', { text: 'bash /workspace/BossAiModel/set_token.sh' }),
+          ' (it asks for the token hidden, checks it, and tells you if the licence is still missing; ',
+          el('code', { text: 'bash set_token.sh --check' }),
+          ' tests it again).',
         ]));
       }
-      parts.push(el('div', {}, [el('button', { class: 'btn sm', type: 'button',
+      if (!vs.installed) {
+        parts.push(el('div', { style: 'color:var(--warn,var(--bad))',
+          text: 'First set up the video engine (the Setup video button above). This model installs into it.' }));
+      }
+      parts.push(el('div', {}, [el('button', { class: 'btn sm', type: 'button', disabled: !vs.installed,
         text: `Install ${m.label.split(' · ')[0]}${m.size_gb ? ` (~${m.size_gb} GB)` : ''}`,
         onclick: async ev => {
           ev.target.disabled = true;
@@ -1721,6 +1931,7 @@ function videoForm(vs, refresh, locked) {
 
   const node = el('div', { class: `card vcard${locked ? ' vlocked' : ''}`, style: locked ? 'margin-top:14px' : null }, [
     engineBar,
+    cardsNote,
     canGo || locked ? null : el('p', { class: 'faint dim', style: 'margin-top:10px',
       text: running ? 'The engine is up — checking the video workflow…' : 'Turn the video engine on to generate.' }),
     el('label', { class: 'vlabel', text: 'What should happen in the video?' }),
@@ -2170,9 +2381,27 @@ function stMeter(pct) {
     [el('i', { class: 'used', style: `width:${Math.max(2, Math.min(100, pct || 0))}%` })]);
 }
 
-PANELS.story = async function () {
-  const main = $('#main');
-  main.replaceChildren(el('h1', { text: 'Story Studio' }), skeleton(3));
+// Story Studio shows itself again every few seconds while something works (a download, a render).
+// That refresh ('silent') is built off-screen and swapped in at once, so there is no skeleton
+// flash and the page keeps its scroll position. A click or a visit (no argument) still starts
+// with the skeleton, as before.
+PANELS.story = async function (how) {
+  const live = $('#main');
+  const gen = S.stGen = (S.stGen || 0) + 1;
+  if (how !== 'silent') {
+    live.replaceChildren(el('h1', { text: 'Story Studio' }), skeleton(3));
+    return storyBuild(live, live);
+  }
+  const stage = el('div');
+  await storyBuild(live, stage);
+  if (gen !== S.stGen || S.panel !== 'story' || !document.body.contains(live) || !stage.firstChild) return;
+  const a = document.activeElement;
+  if (a && live.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return;   // the user started typing meanwhile
+  swapInPlace(live, stage);
+};
+
+// `live` is the page; `main` is where the view is built (the page itself, or an off-screen stage).
+async function storyBuild(live, main) {
   clearTimeout(S.stPoll);
   let st, chars, stories;
   try {
@@ -2180,16 +2409,23 @@ PANELS.story = async function () {
     [chars, stories] = st.installed
       ? await Promise.all([api('/v1/studio/characters'), api('/v1/studio/stories')])
       : [{ characters: [] }, { stories: [] }];
-  } catch (e) { main.replaceChildren(el('h1', { text: 'Story Studio' }), empty('▶', 'Could not load', e.message)); return; }
-  if (!document.body.contains(main)) return;
+  } catch (e) {
+    if (main !== live) {                // a blip while refreshing: keep the page, look again soon
+      S.stPoll = setTimeout(() => {
+        if (S.panel === 'story' && document.body.contains(live)) PANELS.story('silent'); }, 6000);
+      return;
+    }
+    main.replaceChildren(el('h1', { text: 'Story Studio' }), empty('▶', 'Could not load', e.message)); return;
+  }
+  if (!document.body.contains(live)) return;
   S.stChars = chars.characters || [];
 
   // Live refresh while something works — but never while the user is typing.
   const again = ms => { clearTimeout(S.stPoll); S.stPoll = setTimeout(() => {
-    if (S.panel !== 'story' || !document.body.contains(main)) return;
+    if (S.panel !== 'story' || !document.body.contains(live)) return;
     const a = document.activeElement;
-    if (S.hidden || (a && main.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) { again(ms); return; }
-    PANELS.story(); }, ms); };
+    if (S.hidden || (a && live.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) { again(ms); return; }
+    PANELS.story('silent'); }, ms); };
 
   main.replaceChildren(el('h1', { text: 'Story Studio' }),
     el('p', { class: 'sub', text: 'Make your own characters once, then long Urdu cartoon videos where they '
@@ -2292,10 +2528,18 @@ PANELS.story = async function () {
   main.append(body, foot());
   let working;
   if (S.stTab === 'characters') working = renderCharacters(body, st);
-  else if (S.stStory) working = await renderStory(body, S.stStory, st);
+  else if (S.stStory) {
+    try { working = await renderStory(body, S.stStory, st, main !== live); }
+    catch (e) {                         // a blip while refreshing: keep the page, look again soon
+      main.replaceChildren();
+      S.stPoll = setTimeout(() => {
+        if (S.panel === 'story' && document.body.contains(live)) PANELS.story('silent'); }, 6000);
+      return;
+    }
+  }
   else working = renderStories(body, stories.stories || [], st);
   if (working || st.busy || bestRunning) again(4000);
-};
+}
 
 // Before setup: show the whole studio (tabs + forms) so the user sees what is
 // coming, but locked — every control is disabled until the setup finishes, and
@@ -2496,10 +2740,14 @@ function renderStories(body, stories, st) {
   return working;
 }
 
-async function renderStory(body, sid, st) {
+async function renderStory(body, sid, st, silent) {
   let s;
   try { s = await api(`/v1/studio/stories/${sid}`); }
-  catch (e) { S.stStory = null; body.append(empty('▶', 'Story not found', e.message)); return false; }
+  catch (e) {
+    // a background refresh must not throw the user out of the story because of one network blip:
+    // only "this story does not exist" (404) closes it
+    if (silent && e.status !== 404) throw e;
+    S.stStory = null; body.append(empty('▶', 'Story not found', e.message)); return false; }
   const call = async (action, payload, msg, onOk) => {
     try { await api(`/v1/studio/stories/${sid}/${action}`, { method: 'POST', body: JSON.stringify(payload || {}) });
       if (onOk) onOk(); if (msg) toast(msg, 'ok'); }
@@ -2663,7 +2911,9 @@ PANELS.home = async function () {
       kpi('k-blue', 'models', 'Total Models', models ? String(models.length) : DASH, null, 'models'),
       kpi('k-purple', 'video', 'Videos Generated', videos === null ? DASH : String(videos), null, 'media'),
       kpi('k-green', 'gpu', 'GPU Usage', vramPct === null ? DASH : `${vramPct}%`,
-        g.available ? (g.name || null) : 'no GPU found', 'gpu'),
+        g.available
+          ? (((g.name || '') + (g.cards_capped ? ` · ${g.video_cards} of ${g.gpu_count} GPUs in use` : '')) || null)
+          : 'no GPU found', 'gpu'),
       kpi('k-orange', 'jobs', 'Active Jobs', running === null ? DASH : String(running),
         queued ? `${queued} queued` : null, 'jobs'),
     ]));
@@ -2794,7 +3044,7 @@ function startEvents() {
       S.metrics = m;
       S.hist = (m.history || []).slice(-60);
       $('#nb-models').textContent = String((m.models || []).length);
-      if (S.panel === 'gpu') PANELS.gpu();
+      if (S.panel === 'gpu') PANELS.gpu('silent');
     } catch { /* ignore */ }
   };
   S.timers.push(setInterval(tick, 4000));

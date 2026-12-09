@@ -168,6 +168,17 @@ class GpuArbiter:
         # not fit. Called with the set of models that must stay loaded.
         self.reclaim = None
         self._reclaim_task: asyncio.Task | None = None
+        # when the last reclaim for a model started: a waiting request polls every
+        # 0.25 s, and freeing the same caches 4 times a second helps nobody
+        self._reclaim_at: dict[str | None, float] = {}
+        self.reclaim_gap_s = 10.0
+        # Set by the engine: async (model) -> MB of that model Ollama holds in VRAM right now
+        # (0: not loaded). Ollama keeps a chat model for minutes after its last answer, so the
+        # next request for the SAME model would otherwise be counted on top of its own copy and
+        # wait for itself until the timeout. Only asked when a request does not fit; a failure
+        # means "no credit", the strict old behaviour.
+        self.resident_probe = None
+        self._resident_cache: dict[str, tuple[float, int]] = {}
 
         self._oom_until = 0.0
         self._oom_count = 0
@@ -184,6 +195,7 @@ class GpuArbiter:
         # more than one GPU (set in start()): how many cards make videos, which
         # card each waiting video job has been promised, and per-card readings
         self.cards = 1
+        self.gpu_count = 1            # the GPUs the machine really has (BOSS_VIDEO_CARDS can use fewer)
         self._reserved: dict[int, str] = {}
         self._card_readings: dict[int, GpuReading] = {}
         self._card_readings_at = 0.0
@@ -263,6 +275,7 @@ class GpuArbiter:
             n = int(counter()) if callable(counter) else 1
         except Exception:  # noqa: BLE001
             n = 1
+        self.gpu_count = max(1, n)
         cap = (os.environ.get("BOSS_VIDEO_CARDS") or "").strip()
         if cap.isdigit() and int(cap) > 0:
             n = min(n, int(cap))
@@ -399,10 +412,43 @@ class GpuArbiter:
                            "finish first")
         return True, ""
 
-    def _admit_shared_multi(self, vram_mb: int) -> tuple[bool, str, bool]:
+    @staticmethod
+    def _credit_on(r: GpuReading, resident_mb: int) -> int:
+        """How much of an already-loaded model's memory sits on this card (never more than
+        what Ollama holds there; when NVML cannot tell, never more than the card has in use)."""
+        if resident_mb <= 0:
+            return 0
+        mine = r.ollama_vram_mb()
+        return max(0, min(resident_mb, r.vram_used_mb if mine is None else mine))
+
+    async def _resident_credit(self, model: str | None) -> int:
+        """
+        MB of `model` that Ollama already holds in VRAM (0: unknown or not loaded). Never
+        raises and never takes long: it runs while a request waits for admission.
+        """
+        probe = self.resident_probe
+        if probe is None or not model:
+            return 0
+        now = time.monotonic()
+        hit = self._resident_cache.get(model)
+        if hit is not None and now < hit[0]:
+            return hit[1]
+        try:
+            mb = max(0, int(await asyncio.wait_for(probe(model), timeout=2.0)))
+            keep_for = 1.0
+        except Exception as e:  # noqa: BLE001 - a broken probe must only mean "no credit"
+            log.debug("could not ask what %s already holds in VRAM: %s", model, e)
+            mb, keep_for = 0, 10.0
+        if len(self._resident_cache) > 64:
+            self._resident_cache = {m: v for m, v in self._resident_cache.items() if v[0] > now}
+        self._resident_cache[model] = (now + keep_for, mb)
+        return mb
+
+    def _admit_shared_multi(self, vram_mb: int, resident_mb: int = 0) -> tuple[bool, str, bool]:
         """
         SHARED admission with more than one card: (ok, reason, on_cpu).
         Never waits for a video: with every card busy the answer goes to the CPU.
+        `resident_mb`: memory of this same model that Ollama already holds (not counted twice).
         """
         limit = self.effective_concurrency()
         if self._shared_count() >= limit:
@@ -413,24 +459,92 @@ class GpuArbiter:
             return True, "", True
         # Ollama loads a model onto the card with the most free memory
         best: GpuReading | None = None
+        readings: list[GpuReading] = []
         for k in free:
             r = self.card_reading(k)
+            if r.available:
+                readings.append(r)
             if r.available and (best is None or r.vram_free_mb > best.vram_free_mb):
                 best = r
         if best is None or best.vram_total_mb <= 0:
             return True, "", False                      # unreadable: concurrency only
-        committed = sum(l.vram_mb for l in self._active()
-                        if l.lease_type == LeaseType.SHARED and not l.cpu)
+        # What the chat models that hold a lease take, PER CARD: with several cards they sit
+        # on different ones, so a new model only has to fit beside the ones on its own card
+        # (adding them all up and holding that against one card kept three small models
+        # from running side by side on four cards).
+        per_card = self._committed_per_card(free)
+        committed = sum(per_card.values())
         foreign = best.foreign_vram_mb()
-        effective_used = max(best.vram_used_mb, committed + foreign)
-        if effective_used + vram_mb + self.cfg.reserve_mb > best.vram_total_mb:
-            return False, (
-                f"VRAM budget: need {vram_mb} MB on GPU {best.index}, effective used "
-                f"{effective_used} MB (actual {best.vram_used_mb}, committed {committed}, "
-                f"foreign {foreign}), reserve {self.cfg.reserve_mb} MB, total "
-                f"{best.vram_total_mb} MB"
-            ), False
-        return True, "", False
+        effective_used = max(best.vram_used_mb, per_card.get(best.index, 0) + foreign)
+        for r in sorted(readings, key=lambda x: -x.vram_free_mb):
+            if r.vram_total_mb <= 0:
+                continue
+            used = max(r.vram_used_mb, per_card.get(r.index, 0) + r.foreign_vram_mb())
+            if used + vram_mb + self.cfg.reserve_mb <= r.vram_total_mb:
+                return True, "", False
+        if resident_mb > 0:
+            # the model is already loaded: it fits where its own copy sits (that card is
+            # usually not the emptiest one), counting that copy once
+            for r in readings:
+                if r.vram_total_mb <= 0:
+                    continue
+                used = max(r.vram_used_mb - self._credit_on(r, resident_mb),
+                           per_card.get(r.index, 0) + r.foreign_vram_mb())
+                if used + vram_mb + self.cfg.reserve_mb <= r.vram_total_mb:
+                    return True, "", False
+        # Too big for any one card (a 20 GB model on 12 GB cards). Ollama splits such a model
+        # over several cards by itself, and it picks the ones with the most free memory, so a
+        # card a video is running on (little left) is left alone as long as the FREE cards
+        # together can hold the model. It may use every card that makes no video right now.
+        too_big_for_one = vram_mb + self.cfg.reserve_mb > max(r.vram_total_mb for r in readings)
+        if len(free) >= 2 and too_big_for_one:
+            rs = [self.card_reading(k) for k in free]
+            if all(r.available and r.vram_total_mb > 0 for r in rs):
+                total = sum(r.vram_total_mb for r in rs)
+                actual = sum(r.vram_used_mb for r in rs)
+                foreign_all = sum(r.foreign_vram_mb() for r in rs)
+                credit = min(resident_mb, sum(self._credit_on(r, resident_mb) for r in rs))
+                used_all = max(actual - credit, committed + foreign_all)
+                reserve = self.cfg.reserve_mb * len(rs)
+                if used_all + vram_mb + reserve <= total:
+                    return True, "", False
+                again = f"; {credit} MB of this model already loaded, counted once" if credit else ""
+                return False, (
+                    f"VRAM budget: need {vram_mb} MB spread over {len(rs)} GPUs, effective "
+                    f"used {used_all} MB (actual {actual}, committed {committed}, foreign "
+                    f"{foreign_all}), reserve {reserve} MB, total {total} MB{again}"
+                ), False
+        return False, (
+            f"VRAM budget: need {vram_mb} MB on GPU {best.index}, effective used "
+            f"{effective_used} MB (actual {best.vram_used_mb}, committed {committed}, "
+            f"foreign {foreign}), reserve {self.cfg.reserve_mb} MB, total "
+            f"{best.vram_total_mb} MB"
+        ), False
+
+    def _committed_per_card(self, cards: list[int]) -> dict[int, int]:
+        """
+        Where the chat models that hold a lease probably are, in MB per card. Ollama puts a
+        model on the card with the most room left, so the biggest models go first, each onto the
+        card with the least already assigned (a model bigger than a card is spread evenly).
+        A guess, kept on the careful side: a model is never assumed to sit on a card it would
+        not fit.
+        """
+        per = {k: 0 for k in cards}
+        totals = {k: max(1, self.card_reading(k).vram_total_mb) for k in cards}
+        if not per:
+            return per
+        biggest = max(totals.values())
+        for lease in sorted((l for l in self._active()
+                             if l.lease_type == LeaseType.SHARED and not l.cpu),
+                            key=lambda x: -x.vram_mb):
+            if lease.vram_mb > biggest:
+                share = lease.vram_mb // len(per)
+                for k in per:
+                    per[k] += share
+                continue
+            k = max(per, key=lambda c: (totals[c] - per[c], -c))
+            per[k] += lease.vram_mb
+        return per
 
     def _committed_mb(self) -> int:
         return sum(l.vram_mb for l in self._leases.values() if not l.released)
@@ -451,7 +565,9 @@ class GpuArbiter:
     def effective_concurrency(self) -> int:
         if time.monotonic() < self._oom_until:
             return self.cfg.oom_cooldown_concurrency
-        return self.cfg.max_concurrent_inference
+        # the configured number is per card: every extra card can answer more at once (the
+        # memory check still decides whether a model really fits)
+        return self.cfg.max_concurrent_inference * (self.cards if self.multi else 1)
 
     @property
     def in_oom_cooldown(self) -> bool:
@@ -480,8 +596,10 @@ class GpuArbiter:
 
     # -- admission ---------------------------------------------------------
 
-    def _can_admit(self, vram_mb: int, lease_type: LeaseType) -> tuple[bool, str]:
-        """Pure decision function. Caller must hold self._cond."""
+    def _can_admit(self, vram_mb: int, lease_type: LeaseType,
+                   resident_mb: int = 0) -> tuple[bool, str]:
+        """Pure decision function. Caller must hold self._cond.
+        `resident_mb`: memory of this same model Ollama already holds (counted once)."""
         if not self.cfg.enabled:
             # GPU management off: still honour the concurrency limit so we do
             # not stampede Ollama, but skip VRAM maths entirely.
@@ -544,14 +662,16 @@ class GpuArbiter:
 
         committed = self._committed_mb()
         foreign = reading.foreign_vram_mb()
-        effective_used = max(reading.vram_used_mb, committed + foreign)
+        credit = self._credit_on(reading, resident_mb)
+        effective_used = max(reading.vram_used_mb - credit, committed + foreign)
         needed = effective_used + vram_mb + self.cfg.reserve_mb
 
         if needed > total:
+            again = f"; {credit} MB of this model already loaded, counted once" if credit else ""
             return False, (
                 f"VRAM budget: need {vram_mb} MB, effective used {effective_used} MB "
                 f"(actual {reading.vram_used_mb}, committed {committed}, foreign {foreign}), "
-                f"reserve {self.cfg.reserve_mb} MB, total {total} MB"
+                f"reserve {self.cfg.reserve_mb} MB, total {total} MB{again}"
             )
         return True, ""
 
@@ -598,8 +718,17 @@ class GpuArbiter:
                         ok, reason = self._claim_cards(claim, allowed, whole)
                     elif self.multi:
                         ok, reason, cpu = self._admit_shared_multi(vram_mb)
+                        if not ok and reason.startswith("VRAM budget"):
+                            credit = await self._resident_credit(model)
+                            if credit:
+                                ok, reason, cpu = self._admit_shared_multi(vram_mb, credit)
                     else:
                         ok, reason = self._can_admit(vram_mb, lease_type)
+                        if (not ok and lease_type == LeaseType.SHARED
+                                and reason.startswith("VRAM budget")):
+                            credit = await self._resident_credit(model)
+                            if credit:
+                                ok, reason = self._can_admit(vram_mb, lease_type, credit)
                     if ok:
                         lease = Lease(
                             lease_id=claim.token,
@@ -686,6 +815,14 @@ class GpuArbiter:
             return                       # a video/image job is really using the GPU
         if self._reclaim_task is not None and not self._reclaim_task.done():
             return
+        now = time.monotonic()
+        last = self._reclaim_at.get(model)
+        if last is not None and now - last < self.reclaim_gap_s:
+            return                       # just did this for this model; give it time to take effect
+        if len(self._reclaim_at) > 64:
+            self._reclaim_at = {m: t for m, t in self._reclaim_at.items()
+                                if now - t < self.reclaim_gap_s}
+        self._reclaim_at[model] = now
         keep = {l.model for l in self._leases.values() if not l.released and l.model}
         if model:
             keep.add(model)
@@ -827,6 +964,11 @@ class GpuArbiter:
             "degraded": self.degraded,
             "leases": [l.model_dump() for l in self.leases_info()],
             "stats": self.stats(),
+            # BOSS_VIDEO_CARDS in .env makes BOSS AI use fewer cards than the machine has;
+            # say so, so a "24 GB" panel on a 4-card server is never a mystery
+            "gpu_count": self.gpu_count,
+            "video_cards": self.cards,
+            "cards_capped": self.gpu_count > self.cards,
         }
         if reading is None:
             base["error"] = "gpu management disabled (gpu.enabled=false)"
@@ -893,6 +1035,9 @@ class GpuArbiter:
             "name": (f"{len(readable)} × {names[0]}" if len(set(names)) == 1
                      else " + ".join(names)),
             "vram_total_mb": sum(r.vram_total_mb for r in readable),
+            # a video or picture is made on ONE card, never split over several, so
+            # what it has to fit into is the biggest single card, not the sum
+            "max_card_vram_mb": max(r.vram_total_mb for r in readable),
             "vram_used_mb": sum(r.vram_used_mb for r in readable),
             "vram_free_mb": sum(r.vram_free_mb for r in readable),
             "utilization_pct": round(sum(utils) / len(utils)) if utils else None,

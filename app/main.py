@@ -393,8 +393,11 @@ async def model_hub_retry(job_id: str, _: str = Depends(require_auth)):
 
 @app.delete("/v1/model-hub/local/{model_id}")
 async def model_hub_delete(model_id: str, _: str = Depends(require_auth)):
-    try: return model_hub.delete(model_id)
+    # Removing a 20-40 GB folder can take a while on a network disk. In a worker
+    # thread the dashboard, the Stop buttons and chat keep answering meanwhile.
+    try: return await asyncio.to_thread(model_hub.delete, model_id)
     except ValueError as exc: raise HTTPException(400, str(exc)) from exc
+    except OSError as exc: raise HTTPException(500, f"could not delete {model_id}: {exc}") from exc
 
 @app.get("/v1/model-hub/jobs")
 async def model_hub_jobs(_: str = Depends(require_auth)):
@@ -838,22 +841,32 @@ async def _background(light: bool = False) -> dict[str, Any]:
         if not s.running_setup:
             continue
         st = s.state
+        stopping = bool(getattr(s, "stopping", False))
         working.append({
-            "id": f"setup:{sid}", "group": "install", "title": title, "status": "running",
+            "id": f"setup:{sid}", "group": "install", "title": title,
+            "status": "stopping" if stopping else "running",
             "progress": _fraction(st.get("progress") or 0), "detail": st.get("message") or "",
-            "stop": {"url": url, "label": "Stop install",
-                     "confirm": "Stop this install? Downloaded files are kept — Install again resumes."},
+            # stays listed until it has really stopped — never "stopped" while pip still runs
+            "why_no_stop": "stopping…" if stopping else None,
+            "stop": None if stopping else {
+                "url": url, "label": "Stop install",
+                "confirm": "Stop this install? Downloaded files are kept — Install again resumes."},
         })
 
     for d in model_hub.job_list():
-        if d.get("status") not in ("queued", "downloading") or d.get("cancel_requested"):
+        if d.get("status") not in ("queued", "downloading"):
             continue
+        stopping = bool(d.get("cancel_requested"))
         working.append({
             "id": f"download:{d['job_id']}", "group": "download",
-            "title": f"Downloading {d.get('repo_id')}", "status": d["status"],
-            "progress": _fraction(d.get("progress")), "detail": d.get("message") or "",
-            "stop": {"url": f"/v1/model-hub/jobs/{d['job_id']}/cancel", "label": "Cancel",
-                     "confirm": "Cancel this download?"},
+            "title": f"Downloading {d.get('repo_id')}",
+            "status": "stopping" if stopping else d["status"],
+            "progress": _fraction(d.get("progress")),
+            "detail": "stopping the download…" if stopping else (d.get("message") or ""),
+            "why_no_stop": "stopping…" if stopping else None,
+            "stop": None if stopping else {
+                "url": f"/v1/model-hub/jobs/{d['job_id']}/cancel", "label": "Cancel",
+                "confirm": "Cancel this download?"},
         })
 
     if engine.studio is not None:
@@ -1728,6 +1741,11 @@ async def video_status(_: str = Depends(require_auth)):
                              if "video" in n.lower() or "wan" in n.lower())
     st["video_available"] = engine.media.available(Capability.VIDEO_GEN)
     st["models"] = _video_models(st["workflows"])
+    # more than one GPU: one clip is made on one card, so the dashboard tells how many cards
+    # can make clips right now (None with one GPU)
+    up = await _video_cards_up()
+    st["cards_total"] = engine.arbiter.cards if up is not None else None
+    st["cards_up"] = up
     return st
 
 

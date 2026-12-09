@@ -104,6 +104,67 @@ running_pid() {
   pid_alive "$PID_FILE" "app.main"
 }
 
+# fetch_resume <url> <part-file> [exact-size]
+# Downloads into <part-file>, continuing what is already there. A connection
+# that stalls (under 50 KB/s for 2 minutes) is dropped and opened again where it
+# stopped — up to 20 times — so a model download never hangs for ever. Every
+# new try resumes from the bytes on disk (curl's own --retry would throw away
+# what this try fetched). A refused URL (401/403/404: a token or licence is
+# missing) or 416 (the file is already complete) returns at once.
+fetch_resume() {
+  local url="$1" part="$2" size="${3:-0}" try code rc=1 have
+  for try in $(seq 1 20); do
+    rc=0
+    code="$(curl -fL -C - -s --connect-timeout 30 --speed-limit 51200 --speed-time 120 \
+      -w '%{http_code}' ${HF_TOKEN:+-H "Authorization: Bearer ${HF_TOKEN}"} \
+      -o "$part" "$url")" || rc=$?
+    [ "$rc" -eq 0 ] && return 0
+    have="$(stat -c %s "$part" 2>/dev/null || echo 0)"
+    [ "$size" -gt 0 ] && [ "$have" -eq "$size" ] && return 0
+    case "$code" in 401|403|404|416) return "$rc" ;; esac
+    [ "$try" -lt 20 ] && sleep 5
+  done
+  return "$rc"
+}
+
+# git_net <git args…>
+# git that cannot hang: a transfer slower than 1 KB/s for 60 s is dropped with an
+# error instead of being waited for for ever. The setup then says what failed, and
+# pressing it again carries on from what is already there.
+git_net() {
+  git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 "$@"
+}
+
+# git_clone <url> <dest>
+# A shallow clone, tried up to 4 times when it stalls or fails.
+git_clone() {
+  local url="$1" dest="$2" try
+  for try in 1 2 3 4; do
+    rm -rf "$dest"
+    git_net clone --depth 1 "$url" "$dest" && return 0
+    [ "$try" -lt 4 ] && sleep 5
+  done
+  return 1
+}
+
+# with_heartbeat <pct> <text> <command…>
+# Runs a long, quiet command (pip prints nothing for the minutes it takes to
+# fetch PyTorch) and keeps the dashboard's progress line moving meanwhile —
+# "installing PyTorch … — 4 min so far" — so a slow step does not look stuck.
+# Returns the command's exit code.
+with_heartbeat() {
+  local pct="$1" text="$2" pid n=0 start=$SECONDS
+  shift 2
+  "$@" &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    [ $((n % 5)) -eq 0 ] && printf '@@ %s %s — %s min so far\n' "$pct" "$text" "$(( (SECONDS - start) / 60 ))"
+    n=$((n + 1))
+    sleep 2
+  done
+  wait "$pid"
+}
+
 json_get() {
   # json_get <json> <python-expression using d>   — no jq dependency.
   # Prints nothing on any error: a status script must not crash over one field.

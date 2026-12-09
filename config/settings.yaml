@@ -24,11 +24,16 @@ ollama:
   # Short values free VRAM faster but pay reload cost. Tune after measuring.
   keep_alive: "5m"
   keep_alive_large: "30s"      # for models marked sequential_only
+  # Models with a thinking mode (qwen3 family...) can spend the whole answer on thinking and
+  # come back EMPTY. "off" (default): such a model is asked not to think. "model": let it think
+  # (slower, and needs a much larger max_tokens). deepseek-r1 / qwq are always left alone.
+  # Not listed here = "off"; this file is kept on updates, so the default comes from the code.
+  # think: "off"
 
 gpu:
   enabled: true                # false = run CPU-only / no arbiter admission checks
   reserve_mb: 3072             # headroom never allocated (Section 6)
-  max_concurrent_inference: 2  # START LOW. Raise only after measuring.
+  max_concurrent_inference: 2  # PER CARD (4 cards = 8 at once). START LOW; raise after measuring.
   lease_ttl_s: 600             # a crashed holder cannot deadlock the GPU
   admission_timeout_s: 120     # how long a request waits for a lease
   poll_interval_s: 0.25

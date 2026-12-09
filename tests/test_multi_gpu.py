@@ -251,6 +251,7 @@ async def test_snapshot_shows_each_card_and_adds_them_up():
         assert cards[1 - v.device]["state"] == "free"
         assert snap["name"] == "2 × FAKE RTX 3090"
         assert snap["vram_total_mb"] == 2 * 24576
+        assert snap["max_card_vram_mb"] == 24576      # what one video has to fit into
         assert snap["vram_used_mb"] == 600 + 20000
         assert snap["chat_on_cpu"] is False
         assert snap["leases"][0]["gpus"] == [v.device]
@@ -258,6 +259,96 @@ async def test_snapshot_shows_each_card_and_adds_them_up():
         await a.release(v)
     finally:
         await a.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_chat_model_bigger_than_one_card_is_spread_over_the_cards():
+    """Four 12 GB cards, a 20 GB chat model: it fits on none of them, but Ollama splits
+    it over several. This failed with "need 20777 MB on GPU 0 ... total 12288 MB"."""
+    a = await _arbiter(FakeCards(4, total_mb=12288))
+    try:
+        small = await a.acquire(vram_mb=6000, lease_type=SH, model="small", timeout_s=0.5)
+        assert not small.cpu                          # fits one card: as before
+        await a.release(small)
+
+        big = await a.acquire(vram_mb=20777, lease_type=SH, model="big", timeout_s=0.5)
+        assert not big.cpu and big.vram_mb == 20777
+        await a.release(big)
+
+        with pytest.raises(GpuBusyError) as e:        # more than all four cards together
+            await a.acquire(vram_mb=60000, lease_type=SH, model="huge", timeout_s=0.2)
+        assert "VRAM budget" in str(e.value) and "4 GPUs" in str(e.value)
+
+        # a video runs on one card: the split model uses the three FREE cards (Ollama puts it
+        # on the cards with the most room, so the video's card is left alone)
+        v = await a.acquire(vram_mb=9000, lease_type=EX, model="comfyui:v")
+        during = await a.acquire(vram_mb=20777, lease_type=SH, model="big", timeout_s=0.5)
+        assert not during.cpu
+        await a.release(during)
+
+        # two videos: only two free cards (24 GB) are left, and 20 GB plus the reserve does not
+        # fit on them without touching a video's card, so it waits for a video to end
+        v2 = await a.acquire(vram_mb=9000, lease_type=EX, model="comfyui:v2")
+        with pytest.raises(GpuBusyError):
+            await a.acquire(vram_mb=20777, lease_type=SH, model="big", timeout_s=0.2)
+        await a.release(v2)
+        await a.release(v)
+        again = await a.acquire(vram_mb=20777, lease_type=SH, model="big", timeout_s=0.5)
+        await a.release(again)
+    finally:
+        await a.stop()
+
+
+@pytest.mark.asyncio
+async def test_every_card_can_answer_at_once_so_chat_models_run_side_by_side():
+    """Four 12 GB cards: four 8 GB chat models belong on four different cards. They were
+    held back by the concurrency limit (2 for the whole server) and by adding every model's
+    memory up against ONE card."""
+    a = await _arbiter(FakeCards(4, total_mb=12288))
+    try:
+        assert a.effective_concurrency() == 8            # 2 per card
+        held = [await a.acquire(vram_mb=8000, lease_type=SH, model=f"m{i}", timeout_s=0.5)
+                for i in range(4)]
+        assert not any(h.cpu for h in held)
+        with pytest.raises(GpuBusyError) as e:           # a fifth 8 GB model fits beside none
+            await a.acquire(vram_mb=8000, lease_type=SH, model="m5", timeout_s=0.2)
+        assert "VRAM budget" in str(e.value)
+        small = await a.acquire(vram_mb=1000, lease_type=SH, model="tiny", timeout_s=0.5)
+        assert not small.cpu                             # a small one still fits beside one
+        for h in held + [small]:
+            await a.release(h)
+    finally:
+        await a.stop()
+
+
+@pytest.mark.asyncio
+async def test_chat_keeps_all_free_cards_busy_while_a_video_runs_on_another():
+    a = await _arbiter(FakeCards(4, total_mb=12288))
+    try:
+        v = await a.acquire(vram_mb=9000, lease_type=EX, model="comfyui:v")
+        held = [await a.acquire(vram_mb=8000, lease_type=SH, model=f"m{i}", timeout_s=0.5)
+                for i in range(3)]                       # one per free card, not 2 at a time
+        assert not any(h.cpu for h in held)
+        assert a.busy_cards() == {v.device}
+        for h in held:
+            await a.release(h)
+        await a.release(v)
+    finally:
+        await a.stop()
+
+
+@pytest.mark.asyncio
+async def test_the_concurrency_limit_is_per_card_and_one_card_is_unchanged():
+    one = await _arbiter(FakeCards(1))
+    four = await _arbiter(FakeCards(4))
+    try:
+        assert one.effective_concurrency() == 2
+        assert four.effective_concurrency() == 8
+        await four.note_oom(model="x")                   # after an OOM everything calms down
+        assert four.effective_concurrency() == 1
+    finally:
+        await one.stop()
+        await four.stop()
 
 
 @pytest.mark.asyncio
@@ -381,6 +472,122 @@ class RecComfy(ComfyUIClient):
 
     async def interrupt(self):
         pass
+
+
+def test_video_studio_tells_how_many_gpus_can_make_clips():
+    """One clip runs on one card; with 4 cards the page must say so (and when some engines are
+    down), or the three idle cards look like a bug."""
+    main = (ROOT / "app" / "main.py").read_text(encoding="utf-8")
+    js = (ROOT / "app" / "static" / "dashboard.js").read_text(encoding="utf-8")
+    seg = main[main.index("async def video_status"):]
+    seg = seg[:seg.index("\n\n\n")]
+    assert '"cards_total"' in seg and '"cards_up"' in seg and "_video_cards_up()" in seg
+    assert "GPUs can make videos now" in js and "cannot be split over cards" in js
+    assert "bash video.sh start" in js
+
+
+@pytest.mark.asyncio
+async def test_a_big_model_already_in_vram_does_not_wait_for_itself():
+    """
+    The second step of one chat (the synthesis, right after the specialist) asks for the
+    SAME 27B model Ollama still holds for 5 minutes. Its memory is already in the cards'
+    "used", and counting it again for the new request made the model wait for itself until
+    the 120 s timeout — "chat does not work" on 4 x 12 GB.
+    """
+    probe = FakeCards(4, total_mb=12288, used_mb=600)
+    for k in range(4):
+        probe.used[k] = 5400                                  # the 27B, spread over the cards
+        probe.procs[k] = [{"pid": 4300 + k, "name": "ollama", "used_mb": 5250}]
+    a = await _arbiter(probe, reserve_mb=3072, admission_timeout_s=0.5)
+    try:
+        with pytest.raises(GpuBusyError):                     # nothing says the model is already loaded
+            await a.acquire(vram_mb=19782, lease_type=SH, model="big", timeout_s=0.3)
+
+        async def resident(model):
+            return 21000 if model == "big" else 0
+        a.resident_probe = resident
+        a._resident_cache.clear()
+        again = await a.acquire(vram_mb=19782, lease_type=SH, model="big", timeout_s=0.5)
+        await a.release(again)
+        with pytest.raises(GpuBusyError):                     # another model gets no such credit
+            await a.acquire(vram_mb=19782, lease_type=SH, model="other", timeout_s=0.3)
+
+        # inside a container NVML often cannot list processes: the credit then only
+        # needs to stay below what the cards really have in use
+        probe.processes_supported = False
+        a.invalidate_reading()
+        again = await a.acquire(vram_mb=19782, lease_type=SH, model="big", timeout_s=0.5)
+        await a.release(again)
+    finally:
+        await a.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_failing_resident_probe_never_blocks_admission():
+    probe = FakeCards(2, total_mb=24576)
+    a = await _arbiter(probe)
+
+    async def broken(model):
+        raise RuntimeError("ollama is down")
+    a.resident_probe = broken
+    try:
+        l = await a.acquire(vram_mb=5000, lease_type=SH, model="m", timeout_s=1)
+        await a.release(l)
+    finally:
+        await a.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_card_cap_in_env_is_reported_not_silent(monkeypatch):
+    """A 4-card server whose .env had BOSS_VIDEO_CARDS=2 showed 24 GB (2 x 12 GB) and a 27B
+    chat model did not fit; nothing on screen said why. The snapshot now says it."""
+    monkeypatch.setenv("BOSS_VIDEO_CARDS", "2")
+    a = await _arbiter(FakeCards(4, total_mb=12288))
+    try:
+        s = a.snapshot()
+        assert (s["gpu_count"], s["video_cards"], s["cards_capped"]) == (4, 2, True)
+        assert s["vram_total_mb"] == 2 * 12288                    # only the cards BOSS AI uses
+        assert len(s["cards"]) == 2
+    finally:
+        await a.stop()
+    monkeypatch.delenv("BOSS_VIDEO_CARDS")
+    a = await _arbiter(FakeCards(4, total_mb=12288))
+    try:
+        s = a.snapshot()
+        assert (s["gpu_count"], s["video_cards"], s["cards_capped"]) == (4, 4, False)
+        assert s["vram_total_mb"] == 4 * 12288
+    finally:
+        await a.stop()
+    a = await _arbiter(FakeCards(1))                              # one card: nothing to report
+    try:
+        s = a.snapshot()
+        assert (s["gpu_count"], s["video_cards"], s["cards_capped"]) == (1, 1, False)
+    finally:
+        await a.stop()
+
+
+def test_dashboard_and_env_example_explain_the_card_cap():
+    js = (ROOT / "app" / "static" / "dashboard.js").read_text(encoding="utf-8")
+    assert "cards_capped" in js and "BOSS_VIDEO_CARDS" in js
+    example = (ROOT / ".env.example").read_text(encoding="utf-8")
+    assert "# BOSS_VIDEO_CARDS=" in example                       # documented, and never set by default
+    assert not any(ln.startswith("BOSS_VIDEO_CARDS=") for ln in example.splitlines())
+
+
+@pytest.mark.asyncio
+async def test_asking_a_video_engine_that_is_not_running_to_free_vram_says_so_quietly(tmp_path, caplog):
+    """No video engine installed yet (the server log said 'asked the video engine on GPU 3'
+    over and over although nothing was listening): free() reports False, and with
+    quiet=True it is not a warning."""
+    import logging
+    c = ComfyUIClient("http://127.0.0.1:1", workflows_dir=ROOT / "config" / "workflows",
+                      output_dir=tmp_path)
+    with caplog.at_level(logging.DEBUG):
+        assert await c.free(quiet=True) is False
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    with caplog.at_level(logging.DEBUG):
+        assert await c.free() is False                           # the LoRA path still warns
+    assert [r for r in caplog.records if r.levelno == logging.WARNING]
 
 
 class CardArbiter:

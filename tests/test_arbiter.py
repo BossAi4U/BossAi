@@ -179,6 +179,58 @@ async def test_chat_that_does_not_fit_frees_cached_vram_and_then_runs():
 
 
 @pytest.mark.asyncio
+async def test_a_model_already_in_vram_is_not_counted_twice_on_one_card():
+    """24 GB card, an 18 GB chat model Ollama still holds from the last message: the next
+    request for that SAME model needs only what it adds, not 18 GB on top of its own copy."""
+    probe = FakeProbe(total_mb=24467, used_mb=19000, processes=[
+        {"pid": 10, "name": "ollama", "used_mb": 18500, "used_known": True, "is_own": False}])
+    a = await _arbiter(cfg(admission_timeout_s=0.3), probe)
+    try:
+        with pytest.raises(GpuBusyError):
+            await a.acquire(vram_mb=18300, model="qwen:27b")
+
+        async def resident(model):
+            return 18500 if model == "qwen:27b" else 0
+        a.resident_probe = resident
+        l = await a.acquire(vram_mb=18300, model="qwen:27b")
+        await a.release(l)
+        with pytest.raises(GpuBusyError):
+            await a.acquire(vram_mb=18300, model="llama:70b")
+    finally:
+        await a.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_request_does_not_free_the_same_caches_every_poll():
+    """
+    Server log: a 27B model that did not fit polled every 0.25 s, and every poll
+    asked every video engine to free its cache again — about 8 log lines a second
+    for the whole 120 s wait. Once per gap is enough; a different model still gets
+    its own first reclaim at once.
+    """
+    probe = FakeProbe(total_mb=24467, used_mb=20000)          # nothing the reclaim can free
+    a = await _arbiter(cfg(admission_timeout_s=0.5, poll_interval_s=0.02), probe)
+    calls = []
+
+    async def reclaim(keep):
+        calls.append(set(keep))
+    a.reclaim = reclaim
+    try:
+        with pytest.raises(GpuBusyError):
+            await a.acquire(vram_mb=18000, model="qwen:27b")
+        assert calls == [{"qwen:27b"}]                         # ~25 polls, one reclaim
+        with pytest.raises(GpuBusyError):
+            await a.acquire(vram_mb=18000, model="llama:70b")
+        assert calls == [{"qwen:27b"}, {"llama:70b"}]
+        a.reclaim_gap_s = 0.0                                   # the gap is what limits it
+        with pytest.raises(GpuBusyError):
+            await a.acquire(vram_mb=18000, model="qwen:27b")
+        assert len(calls) > 3
+    finally:
+        await a.stop()
+
+
+@pytest.mark.asyncio
 async def test_no_reclaim_while_a_video_really_uses_the_gpu():
     probe = FakeProbe(total_mb=24467, used_mb=20000)
     a = await _arbiter(cfg(admission_timeout_s=0.3), probe)

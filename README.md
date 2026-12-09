@@ -125,6 +125,9 @@ bash restart.sh
 bash status.sh             # models, roles, GPU, leases, what to pull
 bash healthcheck.sh        # verifies with a REAL inference, not a ping
 bash logs.sh -f            # follow  (also: --errors, --server, -n N)
+bash diagnose.sh           # something is stuck? one read-only report (secrets hidden) to paste in a chat
+bash fix.sh                # one-click repair: backup, fix .env, new code (zip or GitHub), stop stuck installs, restart
+bash set_token.sh          # save the Hugging Face token in .env safely (hidden input; --check, --remove)
 bash backup.sh             # config + data, never models
 bash update.sh             # backs up, updates, verifies, rolls back on failure
 bash uninstall.sh          # venv only; --purge also removes config and data
@@ -218,6 +221,15 @@ collective system becomes slower and worse than a single one.
 | `debate` | independent answers → peer critique → synthesis |
 | `automatic` | the router decides |
 | `agent` | plans the request into tool steps and builds the deliverable |
+
+### Files and ZIPs from chat
+
+Ask in any chat mode for a file, a project or a ZIP ("is ki zip bana do"). The models write
+each file in its own named code block, and the dashboard shows **Download all as .zip** and one
+button per file under the answer. The ZIP is built in the browser from the code blocks, so it
+needs nothing on the server and works with any model (`app/deliverables.py` asks the models to
+name every file and write it in full). For a big project that has to be planned, built and
+packaged by tools, use `agent` mode: its ZIP is downloaded from Build Studio.
 
 ---
 
@@ -351,6 +363,15 @@ waits for a card to come free.
   there on the GPU. While *every* card is making a video, chat answers on the
   **CPU** (Ollama `num_gpu: 0`) — slower, but no video is stopped or pushed out
   of memory. As soon as a card is free, chat is back on the GPU.
+- **Every card works for chat too.** `max_concurrent_inference` counts *per card* (2 on four
+  cards = 8 answers at once), and each chat model's memory is held against the card it sits on,
+  not against one card for all of them — so four 8 GB models run on four cards side by side
+  (`collective` / `debate` use this). A model bigger than one card (a 27B on 12 GB cards) is
+  spread over the cards that make no video at that moment, so one video running on card 0 does
+  not stop it; it waits only when the free cards together are too small for it.
+- What more cards cannot do: **one** answer or **one** clip is not made faster by more cards.
+  Ollama splits a big model layer by layer, so the cards take turns, and ComfyUI renders one
+  clip on one card. More cards mean more things at the same time, not one thing quicker.
 - A video goes to a card without a chat model on it when it can; if it must use
   one, answers already running there finish first (new chat goes elsewhere).
 - The GPU page and **Running now** show each card and what it is doing.

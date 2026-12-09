@@ -20,7 +20,7 @@ fi
 brand
 
 head1 "1/4  Ollama"
-bash "${HERE}/ollama.sh" --start-only --no-install 2>&1 | sed '1,2d' || true
+bash "${HERE}/ollama.sh" --start-only --no-install 2>&1 | sed -u '1,2d' || true
 command -v ollama >/dev/null 2>&1 || warn "Ollama is not installed — run: bash ollama.sh"
 
 head1 "2/4  Engine"
@@ -30,18 +30,18 @@ if ! "$VPY" -c "import pypdf" >/dev/null 2>&1; then
   "$VPY" -m pip install -q -r "${HERE}/requirements.txt" >/dev/null 2>&1 \
     || warn "could not install requirements — PDF reading in chat will be off"
 fi
-bash "${HERE}/start.sh" 2>&1 | sed '1,2d'
+bash "${HERE}/start.sh" 2>&1 | sed -u '1,2d'
 
 if [ -f "${HERE}/data/video.ready" ] && [ ! -f "${HERE}/data/comfyui.stopped" ]; then
   head1 "     Video engine"
-  bash "${HERE}/video.sh" start 2>&1 | sed '1,2d' || true
+  bash "${HERE}/video.sh" start 2>&1 | sed -u '1,2d' || true
 fi
 
 head1 "3/4  Cloudflare tunnel"
 bash "${HERE}/tunnel.sh" start 2>&1
 
 head1 "4/4  Watchdog (restarts anything that dies)"
-bash "${HERE}/watchdog.sh" start 2>&1 | sed '1,2d'
+bash "${HERE}/watchdog.sh" start 2>&1 | sed -u '1,2d'
 
 echo
-bash "${HERE}/access.sh" 2>&1 | sed '1,2d'
+bash "${HERE}/access.sh" 2>&1 | sed -u '1,2d'

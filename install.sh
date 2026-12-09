@@ -247,7 +247,7 @@ probe_ollama() {
 if [ -z "$OLLAMA_URL" ] && [ "$NO_OLLAMA" -eq 0 ] && [ "$CHECK_ONLY" -eq 0 ]; then
   info "Ollama is not running — installing/starting it now (ollama.sh)…"
   soft
-  bash "${HERE}/ollama.sh" --start-only 2>&1 | sed '1,2d' | tee -a "$LOG_FILE" | sed 's/^/  /'
+  bash "${HERE}/ollama.sh" --start-only 2>&1 | sed -u '1,2d' | tee -a "$LOG_FILE" | sed -u 's/^/  /'
   ORC=${PIPESTATUS[0]}
   hard
   [ $ORC -eq 0 ] || warn "ollama.sh could not finish (exit ${ORC}). See ${LOG_DIR}/ollama.log"
@@ -280,9 +280,9 @@ else
   info "pulling models for this GPU (the first run downloads tens of GB — be patient)…"
   soft
   if [ -n "$MODELS_ARG" ]; then
-    bash "${HERE}/ollama.sh" --no-install --models "$MODELS_ARG" 2>&1 | sed '1,2d' | tee -a "$LOG_FILE" | sed 's/^/  /'
+    bash "${HERE}/ollama.sh" --no-install --models "$MODELS_ARG" 2>&1 | sed -u '1,2d' | tee -a "$LOG_FILE" | sed -u 's/^/  /'
   else
-    bash "${HERE}/ollama.sh" --no-install 2>&1 | sed '1,2d' | tee -a "$LOG_FILE" | sed 's/^/  /'
+    bash "${HERE}/ollama.sh" --no-install 2>&1 | sed -u '1,2d' | tee -a "$LOG_FILE" | sed -u 's/^/  /'
   fi
   PRC=${PIPESTATUS[0]}
   hard
@@ -571,7 +571,7 @@ if [ "$NO_START" -eq 1 ]; then
   info "--no-start: not starting. Run: bash start.sh"
 else
   soft
-  bash "${HERE}/start.sh" 2>&1 | sed 's/^/  /'
+  bash "${HERE}/start.sh" 2>&1 | sed -u 's/^/  /'
   SRC=${PIPESTATUS[0]}
   hard
   if [ $SRC -eq 0 ]; then
@@ -679,7 +679,7 @@ elif [ "${STARTED:-0}" -ne 1 ]; then
   info "skipped — the engine is not running"
 else
   soft
-  bash "${HERE}/tunnel.sh" start 2>&1 | sed '1,2d' | tee -a "$LOG_FILE" | sed 's/^/  /'
+  bash "${HERE}/tunnel.sh" start 2>&1 | sed -u '1,2d' | tee -a "$LOG_FILE" | sed -u 's/^/  /'
   TRC=${PIPESTATUS[0]}
   hard
   [ -f "${HERE}/data/tunnel.url" ] && TUNNEL_URL="$(cat "${HERE}/data/tunnel.url")"

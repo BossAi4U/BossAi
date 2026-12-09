@@ -102,7 +102,8 @@ if ! command -v ollama >/dev/null 2>&1; then
         >>"${LOG_DIR}/ollama-install.log" 2>&1 || warn "could not apt-get install:${missing}"
     fi
   fi
-  curl -fsSL https://ollama.com/install.sh -o "${HERE}/data/ollama-install.sh" \
+  curl -fsSL --connect-timeout 30 --max-time 180 --retry 3 --retry-delay 3 \
+    https://ollama.com/install.sh -o "${HERE}/data/ollama-install.sh" \
     || die "could not download the Ollama installer (is the internet reachable?)"
   if ! sh "${HERE}/data/ollama-install.sh" >>"${LOG_DIR}/ollama-install.log" 2>&1; then
     tail -15 "${LOG_DIR}/ollama-install.log" | sed 's/^/    /'

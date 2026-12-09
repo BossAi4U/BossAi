@@ -73,9 +73,11 @@ class Engine:
         self.probe = GpuProbe()
         self.arbiter = GpuArbiter(s.gpu, self.probe)
         self.arbiter.reclaim = self._reclaim_vram
+        self.arbiter.resident_probe = self._resident_mb
         self.client = OllamaClient(s.ollama)
         # more than one GPU: chat answers on the CPU while every card makes a video
         self.client.cpu_check = self.arbiter.chat_on_cpu_now
+        self.client.thinking_model = self._can_skip_thinking
         self.registry = ModelRegistry(
             self.client,
             get_models_cfg(),
@@ -383,6 +385,33 @@ class Engine:
             except Exception as e:  # noqa: BLE001
                 log.warning("could not unload %s: %s", name, e)
 
+    # models that only exist to think out loud: asking them not to think would defeat them
+    _ALWAYS_THINKS = ("deepseek-r1", "qwq", "marco-o1", "r1-", "reasoning")
+
+    def _can_skip_thinking(self, model: str) -> bool:
+        """
+        True for a model Ollama itself reports as having a thinking mode (/api/show
+        capabilities) that is a general chat model. Such a model is asked not to think, so
+        its answer budget is not spent on thoughts and it cannot come back empty.
+        """
+        info = self.registry.get(model)
+        if info is None or "thinking" not in (info.capabilities or []):
+            return False
+        return not any(k in model.lower() for k in self._ALWAYS_THINKS)
+
+    async def _resident_mb(self, model: str) -> int:
+        """
+        MB of `model` Ollama holds in VRAM right now (0: not loaded). The arbiter uses it so a
+        chat model still loaded from the last message is not counted twice for the next one.
+        """
+        def norm(n: str | None) -> str:
+            return (n or "").removesuffix(":latest")
+        want = norm(model)
+        for m in await self.client.loaded_models():
+            if want in (norm(m.get("name")), norm(m.get("model"))):
+                return int(int(m.get("size_vram") or 0) / 1048576)
+        return 0
+
     async def _reclaim_vram(self, keep: set[str]) -> None:
         """
         A chat model does not fit next to what is cached on the card. The
@@ -396,14 +425,12 @@ class Engine:
         if self.arbiter.multi and len(pool) > 1:
             busy = self.arbiter.busy_cards()
             for k, c in pool.items():
-                if k not in busy:
-                    await c.free()
+                if k not in busy and await c.free(quiet=True):
                     log.info("asked the video engine on GPU %d to free its cached VRAM "
                              "for a chat model", k)
         else:
             comfy = getattr(self, "comfy", None)
-            if comfy is not None:
-                await comfy.free()
+            if comfy is not None and await comfy.free(quiet=True):
                 log.info("asked the video engine to free its cached VRAM for a chat model")
         try:
             loaded = await self.client.loaded_models()
@@ -606,6 +633,11 @@ class Engine:
                 "available": gpu.get("available"),
                 "name": gpu.get("name"),
                 "vram_total_mb": gpu.get("vram_total_mb"),
+                # several cards: the biggest one (a video never spans cards); one card: its total
+                "max_card_vram_mb": gpu.get("max_card_vram_mb") or gpu.get("vram_total_mb"),
+                "gpu_count": gpu.get("gpu_count"),
+                "video_cards": gpu.get("video_cards"),
+                "cards_capped": gpu.get("cards_capped"),
                 "vram_free_mb": gpu.get("vram_free_mb"),
                 "compute_capability": gpu.get("compute_capability"),
                 "degraded": gpu.get("degraded"),
@@ -939,9 +971,9 @@ class Engine:
             job_id=job.job_id,
             answer=(
                 f"Started an agent run — **`{job.job_id}`**.\n\n"
-                "I will plan it, run the steps, and package the result. Track progress "
-                f"with `GET /v1/jobs/{job.job_id}` (the plan appears there once it is "
-                f"made), or cancel with `POST /v1/jobs/{job.job_id}/cancel`.{no_code}"
+                "I will plan it, build the files and package them as a ZIP. Open **Build "
+                "Studio** (or Running now) to follow it; when it is done, press **Download "
+                f"project ZIP** there. Cancel with `POST /v1/jobs/{job.job_id}/cancel`.{no_code}"
             ),
             mode=req.mode, trace=trace if req.include_trace else None,
         )

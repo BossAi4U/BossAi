@@ -67,6 +67,36 @@ def test_curated_catalog_contains_download_methods_and_categories(tmp_path):
     assert all(x['runtime_status'] in {'ready', 'runtime_available', 'runtime_not_installed'} for x in catalog)
 
 
+def test_video_addons_show_in_the_catalog_with_their_own_install_marker(tmp_path, monkeypatch):
+    """LTX-2.5, S2V and Animate are listed on the Models page. Each is installed by
+    its own data/<addon>.ready, and can only be installed once the video engine is."""
+    data = tmp_path / 'data'
+    data.mkdir()
+    # patch the globals of the module ModelHub really lives in: other test files drop
+    # and re-import app.*, so a fresh `import app.model_hub` can be a different module
+    monkeypatch.setitem(ModelHub.catalog.__globals__, 'BASE_DIR', tmp_path)
+
+    def addons():
+        return {x['addon']: x for x in ModelHub(tmp_path).catalog() if x.get('addon')}
+
+    found = addons()
+    assert set(found) == {'ltx', 's2v', 'animate'}
+    ltx = found['ltx']
+    assert (ltx['id'], ltx['method'], ltx['category']) == ('ltx25-video', 'video_setup', 'video')
+    assert 'LTX-2.5' in ltx['name'] and 'Hugging Face token' in ltx['description']
+    assert all(x['download_status'] == 'not_downloaded' and x['engine_ready'] is False
+               for x in found.values())
+
+    (data / 'video.ready').touch()                    # the engine alone installs no add-on
+    assert all(x['download_status'] == 'not_downloaded' and x['engine_ready'] is True
+               for x in addons().values())
+
+    (data / 'ltx.ready').touch()
+    found = addons()
+    assert found['ltx']['download_status'] == 'downloaded'
+    assert found['s2v']['download_status'] == found['animate']['download_status'] == 'not_downloaded'
+
+
 def test_download_job_history_survives_modelhub_restart(tmp_path):
     import json, time
     hub = ModelHub(tmp_path)

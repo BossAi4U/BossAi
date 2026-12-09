@@ -242,6 +242,33 @@ def test_ollama_pull_error_is_reported(api):
     assert j["status"] == "failed" and "does not exist" in j["error"]
 
 
+def test_model_delete_runs_off_the_event_loop(api, monkeypatch):
+    """Deleting a big model must not freeze the server: while it runs, the dashboard
+    (and every Stop button) still has to answer."""
+    import asyncio
+    client, main = api
+    assert login(client).status_code == 200
+    folder = main.model_hub.store / "owner--big-model"
+    folder.mkdir(parents=True)
+    (folder / "weights.gguf").write_bytes(b"x")
+    real, seen = main.model_hub.delete, {}
+
+    def spy(model_id):
+        try:
+            asyncio.get_running_loop()
+            seen["on_loop"] = True
+        except RuntimeError:
+            seen["on_loop"] = False
+        return real(model_id)
+
+    monkeypatch.setattr(main.model_hub, "delete", spy)
+    r = client.delete("/v1/model-hub/local/owner--big-model", headers=H)
+    assert r.status_code == 200 and r.json() == {"deleted": "owner--big-model"}
+    assert seen == {"on_loop": False}
+    assert not folder.exists()
+    assert client.delete("/v1/model-hub/local/owner--big-model", headers=H).status_code == 400
+
+
 def test_chat_submit_and_poll(api):
     import time as _t
     client, _ = api

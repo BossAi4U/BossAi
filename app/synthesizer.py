@@ -28,6 +28,7 @@ import time
 from dataclasses import dataclass
 
 from app.config import SynthesizerCfg
+from app.deliverables import FILES_NOTE, wants_files
 from app.model_registry import ModelRegistry
 from app.ollama_client import OllamaClient, OllamaError, OllamaOOMError
 from app.resource_manager import GpuArbiter, GpuBusyError
@@ -251,7 +252,8 @@ class Synthesizer:
         info = self.registry.get(model)
         keep_alive = self.registry.keep_alive_for(model, self.keep_alive, self.keep_alive_large)
         messages = [
-            {"role": "system", "content": self._system_for(decision)},
+            {"role": "system", "content": self._system_for(decision)
+             + (FILES_NOTE if wants_files(user_request) else "")},
             {"role": "user", "content": self._build_prompt(user_request, results, decision)},
         ]
 

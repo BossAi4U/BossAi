@@ -42,8 +42,7 @@ fetch() {   # url dest size pct-from pct-to
   if [ -s "$dest" ]; then ok "$(basename "$dest") already downloaded"; return 0; fi
   mkdir -p "$(dirname "$dest")"; part="${dest}.part"
   info "downloading $(basename "$dest") ($(gb "$size") GB)"
-  curl -fL --retry 5 --retry-delay 5 -C - -s ${HF_TOKEN:+-H "Authorization: Bearer ${HF_TOKEN}"} \
-    -o "$part" "$url" &
+  fetch_resume "$url" "$part" "$size" &
   pid=$!
   while kill -0 "$pid" 2>/dev/null; do
     cur="$(stat -c %s "$part" 2>/dev/null || echo 0)"
@@ -68,7 +67,7 @@ comfy_has_animate() {
 update_comfy() {
   progress 2 "updating the video engine (ComfyUI) for Animate"
   info "this ComfyUI is too old for Wan 2.2 Animate — updating it (your models and custom nodes stay)"
-  git -C "$CDIR" fetch --depth 1 origin HEAD || die "could not download the newer ComfyUI — check the internet connection"
+  git_net -C "$CDIR" fetch --depth 1 origin HEAD || die "could not download the newer ComfyUI — check the internet connection"
   git -C "$CDIR" reset --hard FETCH_HEAD >/dev/null || die "could not update ComfyUI"
   progress 4 "installing the newer ComfyUI's requirements"
   "$CPY" -m pip install --no-cache-dir -q -r "${CDIR}/requirements.txt" \
@@ -85,7 +84,7 @@ install_pose_nodes() {
   fi
   progress 6 "adding pose detection (comfyui_controlnet_aux)"
   rm -rf "${AUX}.tmp"
-  git clone --depth 1 "$AUX_GIT" "${AUX}.tmp" || die "could not download comfyui_controlnet_aux — check the internet connection"
+  git_net clone --depth 1 "$AUX_GIT" "${AUX}.tmp" || die "could not download comfyui_controlnet_aux — check the internet connection"
   rm -rf "$AUX"; mv "${AUX}.tmp" "$AUX"
   progress 9 "installing pose detection's requirements"
   "$CPY" -m pip install --no-cache-dir -q -r "${AUX}/requirements.txt" \

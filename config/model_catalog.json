@@ -264,13 +264,52 @@
     "compatibility": "Dedicated CogVideoX pipeline required"
   },
   {
+    "id": "ltx25-video",
+    "name": "LTX-2.5 · video with sound",
+    "category": "video",
+    "provider": "Lightricks",
+    "model_id": "Lightricks/LTX-2.5",
+    "method": "video_setup",
+    "addon": "ltx",
+    "description": "Makes the video and its sound together, from text or from a start photo. Needs the video engine (Wan 2.2) set up first, and a free Hugging Face token with the LTX-2.5 licence accepted.",
+    "size": "~40 GB",
+    "requirements": "32 GB VRAM recommended",
+    "compatibility": "Installs into the hidden video engine and shows in Video Studio under Model. Gated model: accept the licence once at huggingface.co/Lightricks/LTX-2.5 and put your token in the server's .env as HF_TOKEN."
+  },
+  {
+    "id": "wan22-s2v-14b",
+    "name": "Wan 2.2 S2V 14B · talking photo",
+    "category": "video",
+    "provider": "Wan-AI",
+    "model_id": "Wan-AI/Wan2.2-S2V-14B",
+    "method": "video_setup",
+    "addon": "s2v",
+    "description": "A photo and a voice become a talking video: lips, face and body follow the words.",
+    "size": "~18 GB",
+    "requirements": "24 GB VRAM",
+    "compatibility": "Installs into the hidden video engine and shows in Video Studio under Model. Needs the video engine (Wan 2.2) set up first."
+  },
+  {
+    "id": "wan22-animate-14b",
+    "name": "Wan 2.2 Animate 14B · copy moves",
+    "category": "video",
+    "provider": "Wan-AI",
+    "model_id": "Wan-AI/Wan2.2-Animate-14B",
+    "method": "video_setup",
+    "addon": "animate",
+    "description": "A photo of a character plus a motion video: the character makes the same moves and expressions.",
+    "size": "~21 GB",
+    "requirements": "24 GB VRAM",
+    "compatibility": "Installs into the hidden video engine and shows in Video Studio under Model. Needs the video engine (Wan 2.2) set up first."
+  },
+  {
     "id": "ltx-video",
     "name": "LTX-Video",
     "category": "video",
     "provider": "Lightricks",
     "model_id": "Lightricks/LTX-Video",
     "method": "huggingface",
-    "description": "Efficient video generation pipeline",
+    "description": "The older LTX-Video repository, not LTX-2.5. Video Studio does not use it; for LTX use LTX-2.5 above.",
     "size": "~236.7 GB (full repository download)",
     "requirements": "16 GB VRAM+",
     "compatibility": "Dedicated LTX pipeline required"

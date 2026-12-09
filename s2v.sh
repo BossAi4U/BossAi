@@ -39,8 +39,7 @@ fetch() {   # url dest size pct-from pct-to
   if [ -s "$dest" ]; then ok "$(basename "$dest") already downloaded"; return 0; fi
   mkdir -p "$(dirname "$dest")"; part="${dest}.part"
   info "downloading $(basename "$dest") ($(gb "$size") GB)"
-  curl -fL --retry 5 --retry-delay 5 -C - -s ${HF_TOKEN:+-H "Authorization: Bearer ${HF_TOKEN}"} \
-    -o "$part" "$url" &
+  fetch_resume "$url" "$part" "$size" &
   pid=$!
   while kill -0 "$pid" 2>/dev/null; do
     cur="$(stat -c %s "$part" 2>/dev/null || echo 0)"
@@ -66,7 +65,7 @@ update_comfy() {
   progress 3 "updating the video engine (ComfyUI) for S2V"
   info "this ComfyUI is too old for Wan 2.2 S2V — updating it (your models and custom nodes stay)"
   command -v git >/dev/null 2>&1 || die "git is required to update ComfyUI (apt-get install git)"
-  git -C "$CDIR" fetch --depth 1 origin HEAD || die "could not download the newer ComfyUI — check the internet connection"
+  git_net -C "$CDIR" fetch --depth 1 origin HEAD || die "could not download the newer ComfyUI — check the internet connection"
   git -C "$CDIR" reset --hard FETCH_HEAD >/dev/null || die "could not update ComfyUI"
   progress 5 "installing the newer ComfyUI's requirements"
   "$CPY" -m pip install --no-cache-dir -q -r "${CDIR}/requirements.txt" \

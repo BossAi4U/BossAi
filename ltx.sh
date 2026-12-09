@@ -45,8 +45,7 @@ fetch() {   # url dest size pct-from pct-to
   if [ -s "$dest" ]; then ok "$(basename "$dest") already downloaded"; return 0; fi
   mkdir -p "$(dirname "$dest")"; part="${dest}.part"
   info "downloading $(basename "$dest") ($(gb "$size") GB)"
-  curl -fL --retry 5 --retry-delay 5 -C - -s -H "Authorization: Bearer ${HF_TOKEN}" \
-    -o "$part" "$url" &
+  fetch_resume "$url" "$part" "$size" &
   pid=$!
   while kill -0 "$pid" 2>/dev/null; do
     cur="$(stat -c %s "$part" 2>/dev/null || echo 0)"
@@ -77,7 +76,7 @@ update_comfy() {
   progress 3 "updating the video engine (ComfyUI) for LTX-2.5"
   info "this ComfyUI is too old for LTX-2.5 — updating it (your models and custom nodes stay)"
   command -v git >/dev/null 2>&1 || die "git is required to update ComfyUI (apt-get install git)"
-  git -C "$CDIR" fetch --depth 1 origin HEAD || die "could not download the newer ComfyUI — check the internet connection"
+  git_net -C "$CDIR" fetch --depth 1 origin HEAD || die "could not download the newer ComfyUI — check the internet connection"
   git -C "$CDIR" reset --hard FETCH_HEAD >/dev/null || die "could not update ComfyUI"
   progress 5 "installing the newer ComfyUI's requirements"
   "$CPY" -m pip install --no-cache-dir -q -r "${CDIR}/requirements.txt" \
@@ -93,14 +92,29 @@ setup() {
   [ -f "${CDIR}/main.py" ] && [ -x "$CPY" ] \
     || die "the video engine is not installed yet — first press Setup video in Video Studio"
   if [ -z "${HF_TOKEN:-}" ]; then
-    die "LTX-2.5 is gated on Hugging Face. Accept its licence at ${PAGE} (logged in), make a READ token at https://huggingface.co/settings/tokens, then on the server run:  echo 'HF_TOKEN=hf_your_token' >> ${HERE}/.env  — and press Setup again."
+    die "LTX-2.5 is gated on Hugging Face. Accept its licence at ${PAGE} (logged in), make a READ token at https://huggingface.co/settings/tokens, then on the server run:  bash ${HERE}/set_token.sh  — and press Setup again."
   fi
+  # a placeholder or a half-pasted token would only give a confusing error later
+  case "$HF_TOKEN" in
+    hf_*) ;;
+    *) die "the HF_TOKEN saved in .env is not a Hugging Face token (it should start with hf_). Save a real one with:  bash ${HERE}/set_token.sh  — then press Setup again." ;;
+  esac
+  case "$HF_TOKEN" in
+    *[!A-Za-z0-9_]*) die "the HF_TOKEN saved in .env has characters a Hugging Face token never has. Save it again with:  bash ${HERE}/set_token.sh  — then press Setup again." ;;
+  esac
   progress 2 "checking your access to LTX-2.5"
-  if ! curl -fsSIL --max-time 30 -H "Authorization: Bearer ${HF_TOKEN}" \
-       "${R}/vae/ltx-2.5-audio-vae-bf16.safetensors" >/dev/null 2>&1; then
-    die "your HF_TOKEN cannot download LTX-2.5 yet. Open ${PAGE} while logged in to the account the token belongs to, press 'Agree and access', then press Setup again."
-  fi
-  ok "Hugging Face access to LTX-2.5 confirmed"
+  # the token goes to curl on its standard input (-K -), so it is not in the process list
+  local code
+  code="$(printf 'header = "Authorization: Bearer %s"\n' "$HF_TOKEN" \
+          | curl -sIL --max-time 30 -K - -o /dev/null -w '%{http_code}' \
+            "${R}/vae/ltx-2.5-audio-vae-bf16.safetensors" 2>/dev/null)"
+  case "$code" in
+    200) ok "Hugging Face access to LTX-2.5 confirmed" ;;
+    401) die "Hugging Face does not accept the HF_TOKEN saved in .env (wrong, expired, revoked or a placeholder). Make a new READ token at https://huggingface.co/settings/tokens and save it with:  bash ${HERE}/set_token.sh  — then press Setup again." ;;
+    403) die "the token is fine, but its Hugging Face account has no access to LTX-2.5 yet. Open ${PAGE} while logged in to the SAME account the token belongs to and press 'Agree and access' (a fine-grained token must also allow reading public gated repos). Then press Setup again." ;;
+    000|"") die "could not reach Hugging Face. Check the server's internet connection, then press Setup again." ;;
+    *) die "Hugging Face answered HTTP ${code} for the LTX-2.5 files. Press Setup again; if it repeats, run:  bash ${HERE}/diagnose.sh" ;;
+  esac
 
   comfy_has_ltx25 || update_comfy
 

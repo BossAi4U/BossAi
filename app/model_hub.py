@@ -82,8 +82,15 @@ class ModelHub:
         video_ready = (BASE_DIR / "data" / "video.ready").exists()
         for item in data:
             if item.get("method") == "video_setup":
-                item["download_status"] = "downloaded" if video_ready else "not_downloaded"
+                # the video engine itself, or one of its add-ons (LTX-2.5, S2V, Animate):
+                # an add-on is installed when its own marker exists, and it can only be
+                # installed once the engine is
+                addon = item.get("addon")
+                ready = (BASE_DIR / "data" / f"{addon}.ready").exists() if addon else video_ready
+                item["download_status"] = "downloaded" if ready else "not_downloaded"
                 item["runtime_status"] = "ready" if video_ready else "runtime_not_installed"
+                if addon:
+                    item["engine_ready"] = video_ready
                 continue
             item["download_status"] = "downloaded" if (item["id"] in installed or item["model_id"] in installed_repos or (item["method"] == "ollama" and item["model_id"].lower() in ollama_installed)) else "not_downloaded"
             item["runtime_status"] = self._runtime_status(item)
@@ -228,7 +235,7 @@ class ModelHub:
         total = await self._repo_size(repo)
         if total:
             have = self._files(dest) if dest.is_dir() else []
-            need = max(0, total - sum(x.stat().st_size for x in have))
+            need = max(0, total - self._size_of(have))
             if need * 1.05 > free:
                 raise RuntimeError(
                     f"{repo} is {self._human_size(total)} on Hugging Face, but only "
@@ -260,6 +267,7 @@ class ModelHub:
         env.update(BOSS_HF_REPO=repo, BOSS_HF_DEST=str(dest))
         previous_bytes = 0
         previous_time = time.time()
+        proc = None
         try:
             with log_path.open("wb") as log_file:
                 proc = await asyncio.create_subprocess_exec(sys.executable, "-u", "-c", code, env=env,
@@ -269,9 +277,11 @@ class ModelHub:
                 while proc.returncode is None:
                     await asyncio.sleep(1)
                     files = self._files(dest)
-                    self.jobs[job_id].update(downloaded_bytes=sum(x.stat().st_size for x in files),
+                    # files come and go while the downloader renames them: a
+                    # vanished one must not end the job while the download runs on
+                    current_bytes = self._size_of(files)
+                    self.jobs[job_id].update(downloaded_bytes=current_bytes,
                                              files=len(files), updated_at=time.time())
-                    current_bytes = sum(x.stat().st_size for x in files)
                     now = time.time()
                     elapsed = max(now - previous_time, 0.001)
                     self.jobs[job_id]["download_speed_bytes_sec"] = max(0, current_bytes - previous_bytes) / elapsed
@@ -299,9 +309,11 @@ class ModelHub:
             self.jobs[job_id].update(status="completed", progress=100, model=model, updated_at=time.time())
             self._persist(self.jobs[job_id])
         except asyncio.CancelledError:
+            await self._stop_proc(proc)
             self.jobs[job_id].update(status="cancelled", updated_at=time.time()); self._persist(self.jobs[job_id])
             raise
         except Exception as exc:
+            await self._stop_proc(proc)   # never leave the downloader running unwatched
             self.jobs[job_id].update(status="failed", error=str(exc)[-4000:], updated_at=time.time())
             self._persist(self.jobs[job_id])
         finally:
@@ -311,6 +323,34 @@ class ModelHub:
                 log_path.unlink(missing_ok=True)
             except OSError:
                 pass
+
+    @staticmethod
+    def _size_of(files: list[Path]) -> int:
+        total = 0
+        for x in files:
+            try:
+                total += x.stat().st_size
+            except OSError:
+                pass
+        return total
+
+    @staticmethod
+    async def _stop_proc(proc) -> None:
+        """Stop a downloader process: politely, then for sure."""
+        if proc is None or proc.returncode is not None:
+            return
+        try:
+            proc.terminate()
+        except ProcessLookupError:
+            return
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=10)
+        except asyncio.TimeoutError:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                return
+            await proc.wait()
 
     @staticmethod
     async def _repo_size(repo: str) -> int | None:
@@ -415,6 +455,11 @@ class ModelHub:
                 except Exception: pass  # the autopilot rediscovers later anyway
             job.update(status="completed", progress=100, message="ready to use in chat",
                        updated_at=time.time()); self._persist(job)
+        except asyncio.CancelledError:
+            # Cancel: leaving the `async with` closed the connection, and Ollama
+            # stops a pull whose client went away. Partial layers are kept.
+            job.update(status="cancelled", message="cancelled", updated_at=time.time()); self._persist(job)
+            raise
         except Exception as exc:
             job.update(status="failed", error=str(exc) or exc.__class__.__name__, updated_at=time.time()); self._persist(job)
         finally: self._tasks.pop(jid, None)
@@ -442,8 +487,19 @@ class ModelHub:
         if job["status"] not in {"queued", "downloading"}:
             return dict(job)
         job["cancel_requested"] = True
-        job["updated_at"] = time.time(); self._persist(job)
+        job["updated_at"] = time.time()
         task = self._tasks.get(job_id)
+        if task is None or task.done():
+            # nothing is running it any more: it is simply over
+            job["status"] = "cancelled"
+            self._persist(job)
+            return dict(job)
+        self._persist(job)
+        # Stop it now. Only raising the flag (what this used to do) waited for
+        # Ollama's next progress line — a stalled pull sends none, so the
+        # dashboard hid the download while it went on (or hung) for good.
+        task.cancel()
+        await asyncio.wait({task}, timeout=15)   # its own handler records "cancelled"
         return dict(job)
 
     async def run(self, model_id: str):

@@ -304,13 +304,17 @@ class ComfyUIClient:
         got = info.get("name") or name
         return f"{sub}/{got}" if sub else got
 
-    async def free(self) -> None:
-        """Ask ComfyUI to drop its models from VRAM (before LoRA training)."""
+    async def free(self, quiet: bool = False) -> bool:
+        """Ask ComfyUI to drop its models from VRAM (before LoRA training, or to make
+        room for a chat model). True when it was asked; False when it did not answer
+        (not installed or not running yet — `quiet` keeps that out of the warnings)."""
         try:
             await self._http().post("/free", json={"unload_models": True, "free_memory": True},
                                     timeout=30.0)
+            return True
         except Exception as e:  # noqa: BLE001
-            log.warning("could not ask ComfyUI to free VRAM: %s", e)
+            (log.debug if quiet else log.warning)("could not ask ComfyUI to free VRAM: %s", e)
+            return False
 
     async def choices(self, class_type: str, input_name: str) -> list[str] | None:
         """The values a node's list input offers (e.g. the checkpoints on disk).

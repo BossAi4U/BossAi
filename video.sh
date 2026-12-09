@@ -246,8 +246,9 @@ setup() {
     fi
     mkdir -p "$VDIR"
     rm -rf "${CDIR}.tmp"
-    git clone --depth 1 https://github.com/comfyanonymous/ComfyUI.git "${CDIR}.tmp" \
-      || die "could not download ComfyUI from GitHub"
+    with_heartbeat 3 "getting ComfyUI from GitHub" \
+      git_clone https://github.com/comfyanonymous/ComfyUI.git "${CDIR}.tmp" \
+      || die "could not download ComfyUI from GitHub — check the internet connection, then press Setup again"
     mv "${CDIR}.tmp" "$CDIR"
     ok "ComfyUI downloaded"
   else
@@ -261,12 +262,14 @@ setup() {
   fi
   "$CPY" -m pip install -q --upgrade pip >/dev/null 2>&1 || true
   if ! "$CPY" -c 'import torch,sys; sys.exit(0 if torch.cuda.is_available() else 1)' >/dev/null 2>&1; then
-    "$CPY" -m pip install --no-cache-dir -q torch torchvision torchaudio \
+    with_heartbeat 6 "installing PyTorch for the GPU (about 3 GB)" \
+      "$CPY" -m pip install --no-cache-dir -q torch torchvision torchaudio \
       --index-url https://download.pytorch.org/whl/cu128 \
       || die "could not install PyTorch (CUDA 12.8) — see the lines above"
   fi
   progress 22 "installing ComfyUI requirements"
-  "$CPY" -m pip install --no-cache-dir -q -r "${CDIR}/requirements.txt" \
+  with_heartbeat 22 "installing ComfyUI requirements" \
+    "$CPY" -m pip install --no-cache-dir -q -r "${CDIR}/requirements.txt" \
     || die "could not install ComfyUI's requirements — see the lines above"
   if "$CPY" -c 'import torch,sys; sys.exit(0 if torch.cuda.is_available() else 1)' >/dev/null 2>&1; then
     ok "PyTorch sees the GPU: $("$CPY" -c 'import torch; print(torch.__version__, torch.cuda.get_device_name(0))' 2>/dev/null)"
@@ -293,8 +296,7 @@ setup() {
     fi
     url="${HF_BASE}/${rel}"; part="${dest}.part"
     info "downloading $(basename "$dest") ($(gb "$s") GB)"
-    curl -fL --retry 5 --retry-delay 5 -C - -s ${HF_TOKEN:+-H "Authorization: Bearer ${HF_TOKEN}"} \
-      -o "$part" "$url" &
+    fetch_resume "$url" "$part" "$s" &
     pid=$!
     while kill -0 "$pid" 2>/dev/null; do
       cur="$(stat -c %s "$part" 2>/dev/null || echo 0)"

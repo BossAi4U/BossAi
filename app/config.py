@@ -1,6 +1,6 @@
 """
 BOSS AI MODEL V2 — configuration
-Build By @Ali
+Build By @ Ali
 
 Loads config/*.yaml, applies BOSS_* environment overrides, and VALIDATES.
 An invalid config is a hard startup failure with a clear message — never a
@@ -14,7 +14,7 @@ import os
 import sys
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, Field, field_validator
@@ -70,6 +70,11 @@ class OllamaCfg(BaseModel):
     retry_backoff_s: float = Field(default=0.75, ge=0)
     keep_alive: str = "5m"
     keep_alive_large: str = "30s"
+    # Models with a thinking mode (qwen3 family and the like) can spend the whole answer budget
+    # thinking and return an EMPTY answer. "off": such a model is asked not to think (only models
+    # Ollama itself reports as thinking-capable are sent the field). "model": leave it to the
+    # model. Always-thinking reasoning models (deepseek-r1, qwq) are left alone either way.
+    think: Literal["off", "model"] = "off"
 
     @field_validator("base_url")
     @classmethod
