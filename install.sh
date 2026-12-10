@@ -301,7 +301,12 @@ step "6/14  Storage and persistence"
 
 AVAIL_GB="$(df -P "$HERE" 2>/dev/null | awk 'NR==2{printf "%d", $4/1048576}')"
 if [ -n "${AVAIL_GB}" ] && [ "${AVAIL_GB}" -lt "${MIN_DISK_GB}" ]; then
-  die "only ${AVAIL_GB} GB free on $(df -P "$HERE" | awk 'NR==2{print $6}'). Need at least ${MIN_DISK_GB} GB."
+  if [ -x "${HERE}/venv/bin/python" ] && [ -f "${HERE}/.env" ]; then
+    warn "BOSS AI is already installed here, so you do not need the installer. To update the code: bash fix.sh  (README: \"Update an installed server from GitHub\")"
+  fi
+  warn "what takes the space here (largest first):"
+  { timeout 60 du -xh --max-depth=2 "$(dirname "$HERE")" 2>/dev/null | sort -rh | head -12 | sed 's/^/      /'; } || true
+  die "only ${AVAIL_GB} GB free on $(df -P "$HERE" | awk 'NR==2{print $6}'). Need at least ${MIN_DISK_GB} GB. Free some space (the list above shows where it went; unused Ollama models: ollama rm <name>) and run this again."
 fi
 ok "${AVAIL_GB:-?} GB free at ${HERE}"
 

@@ -125,6 +125,8 @@ bash restart.sh
 bash status.sh             # models, roles, GPU, leases, what to pull
 bash healthcheck.sh        # verifies with a REAL inference, not a ping
 bash logs.sh -f            # follow  (also: --errors, --server, -n N)
+bash doctor.sh             # finds EVERY problem, repairs the safe ones, one report (secrets hidden) to paste in a chat
+bash doctor.sh --check     # same, but changes nothing
 bash diagnose.sh           # something is stuck? one read-only report (secrets hidden) to paste in a chat
 bash fix.sh                # one-click repair: backup, fix .env, new code (zip or GitHub), stop stuck installs, restart
 bash set_token.sh          # save the Hugging Face token in .env safely (hidden input; --check, --remove)
@@ -138,6 +140,36 @@ bash train.sh --check      # training prerequisites, trains nothing
 
 Then open **`http://127.0.0.1:8713/dashboard`** — through your reverse proxy,
 not exposed directly.
+
+### Update an installed server from GitHub
+
+A server that already has BOSS AI **never needs `vast_setup.sh` / `install.sh` again** — those are
+for an empty server. To bring in the latest code from GitHub (it keeps `.env`, `config/models.yaml`,
+`routing.yaml`, `settings.yaml`, models and data), run on the server, one after the other:
+
+```bash
+curl -fL https://raw.githubusercontent.com/BossAi4U/BossAi/main/fix.sh -o /workspace/fix.sh
+curl -fL https://github.com/BossAi4U/BossAi/archive/refs/heads/main.zip -o /workspace/BossAiV2.zip
+bash /workspace/fix.sh
+bash /workspace/BossAiModel/video.sh start     # starts the video engine on every GPU
+```
+
+`fix.sh` prints `using /workspace/BossAiV2.zip` and `new files copied from the zip`.
+
+### A new, empty server from GitHub
+
+Only on a server that has no `/workspace/BossAiModel` yet (if the folder exists, do not run this):
+
+```bash
+cd /workspace && curl -fL https://github.com/BossAi4U/BossAi/archive/refs/heads/main.zip -o BossAiV2.zip \
+  && unzip -q BossAiV2.zip && mv BossAi-main BossAiModel && cd BossAiModel && bash vast_setup.sh
+```
+
+### "only N GB free"
+
+The installer stops below 5 GB free on the disk the project is on and lists what takes the space.
+Models are the usual cause: remove unused chat models with `ollama rm <name>`, or video models
+from `comfyui/models/` (they can be downloaded again from the Models page).
 
 `healthcheck.sh` exits **0** healthy, **1** degraded, **2** broken, so it works
 in a cron job or a monitor.
