@@ -128,6 +128,7 @@ code_is_new() {
     && grep -q 'resident_probe' "$P/app/resource_manager.py" 2>/dev/null \
     && grep -q '_committed_per_card' "$P/app/resource_manager.py" 2>/dev/null \
     && grep -q 'ThinkStripper' "$P"/app/*_client.py 2>/dev/null \
+    && grep -q '_fill_missing_inputs' "$P/app/multimodal/comfyui_client.py" 2>/dev/null \
     && [ -f "$P/app/deliverables.py" ]
 }
 

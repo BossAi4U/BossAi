@@ -65,6 +65,7 @@ report() {
     mark "every GPU answers chat at the same time"          app/resource_manager.py "_committed_per_card"
     mark "a thinking model cannot answer empty"             app/ollama_client.py "ThinkStripper"
     mark "chat can hand over files and ZIPs"                app/deliverables.py "FILES_NOTE"
+    mark "a ComfyUI node that gained inputs still works"    app/multimodal/comfyui_client.py "_fill_missing_inputs"
     mark "LTX-2.5 listed on the Models page"                config/model_catalog.json "ltx25-video"
     mark "install output shown while it runs"               install.sh          "sed -u"
     if have git && [ -d "$P/.git" ]; then

@@ -79,6 +79,16 @@ def test_never_deletes_models_or_data_and_never_pulls_a_model():
     assert not bad, "doctor.sh must not do this:\n" + "\n".join(bad)
 
 
+def test_a_full_disk_report_lists_the_biggest_files_without_touching_them():
+    body = _function("chk_disk")
+    listing = body[body.index("the biggest single files"):body.index("how to read it")]
+    assert "find " in listing and "-size +500M" in listing and "-printf" in listing
+    assert "-delete" not in SCRIPT and "-exec" not in SCRIPT and "xargs" not in SCRIPT
+    # it explains what each folder is, and that Ollama models are removed with ollama, not by hand
+    for hint in ("ollama rm <name>", "comfyui/models", "data/ollama-models", "studio/"):
+        assert hint in body
+
+
 def test_every_delete_is_of_a_temporary_file_or_a_listed_leftover():
     allowed = {'"$tmp"', '"$t"', '"$d"'}
     deletes = 0

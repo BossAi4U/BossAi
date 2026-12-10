@@ -177,6 +177,7 @@ MARKS=(
   "app/resource_manager.py|_committed_per_card|every GPU answers chat at the same time"
   "app/ollama_client.py|ThinkStripper|a thinking model cannot answer empty"
   "app/deliverables.py|FILES_NOTE|chat can hand over files and ZIPs"
+  "app/multimodal/comfyui_client.py|_fill_missing_inputs|a ComfyUI node that gained inputs (RIFE) still works"
   "app/static/dashboard.js|swapInPlace|the dashboard does not blink on refresh"
   "config/model_catalog.json|ltx25-video|LTX-2.5 is listed on the Models page"
   "install.sh|what takes the space here|the installer says what fills a full disk"
@@ -334,6 +335,14 @@ chk_disk() {
     found "the disk is almost full: ${free} GB free on ${mount}"
     line "  what takes the space (largest first):"
     timeout 60 du -xh --max-depth=2 "$(dirname "$P")" 2>/dev/null | sort -rh | head -10 | sed 's/^/     /'
+    line "  the biggest single files in the project (over 500 MB, largest first):"
+    timeout 120 find "$P" -xdev -type f -size +500M -printf '%s\t%p\n' 2>/dev/null | sort -rn | head -25 \
+      | awk -F'\t' -v p="$P/" '{ f = $2; if (index(f, p) == 1) f = substr(f, length(p) + 1); printf "     %6.1f GB  %s\n", $1 / 1073741824, f }'
+    line "  how to read it:"
+    line "     data/ollama-models/...   chat models. Remove one with:  ollama rm <name>   (never delete these files by hand)"
+    line "     comfyui/models/...       video and image models. They can be downloaded again from the Models page"
+    line "     models/...               models saved by the Model Hub (Hugging Face). Same: they can be downloaded again"
+    line "     studio/, comfyui/output  videos you made. Download the ones you want to keep first"
   else
     ok "enough free disk"
   fi
@@ -818,7 +827,17 @@ chk_config() {
   [ "$bad" -eq 0 ] && ok "config/*.yaml files are readable"
 }
 
-# ---- 14. things running that may be stuck -------------------------------------------------------
+# ---- 14. programs a film needs ---------------------------------------------------------------------
+chk_tools() {
+  if have ffmpeg && have ffprobe; then
+    ok "ffmpeg is installed (a film joins its clips, voice and subtitles with it)"
+  else
+    found "ffmpeg is not installed: a film cannot join its clips, voice and subtitles"
+    needs_you "install it with:  apt-get install -y ffmpeg   (about 150 MB, so free some disk first), or press Setup in Story Studio again"
+  fi
+}
+
+# ---- 15. things running that may be stuck -------------------------------------------------------
 chk_setups() {
   local n
   n="$(ps -eo args= 2>/dev/null | grep -cE '(video|ltx|s2v|animate|studio|studio_best)\.sh setup')"
@@ -871,7 +890,8 @@ report() {
   sec "11. Public address";        chk_tunnel
   sec "12. Internet and keys";     chk_net
   sec "13. Config files";          chk_config
-  sec "14. Running installs";      chk_setups
+  sec "14. Programs a film needs"; chk_tools
+  sec "15. Running installs";      chk_setups
   summary
   [ "${#R_OPEN[@]}" -eq 0 ]
 }

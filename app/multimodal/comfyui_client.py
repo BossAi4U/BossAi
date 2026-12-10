@@ -146,14 +146,97 @@ class ComfyUIClient:
 
     # -- running -----------------------------------------------------------
 
-    async def queue(self, workflow: dict[str, Any]) -> str:
-        client_id = uuid.uuid4().hex
+    async def _post_prompt(self, workflow: dict[str, Any], client_id: str) -> httpx.Response:
         try:
-            r = await self._http().post(
+            return await self._http().post(
                 "/prompt", json={"prompt": workflow, "client_id": client_id}
             )
         except Exception as e:
             raise ComfyError(f"could not reach ComfyUI: {type(e).__name__}: {e}") from e
+
+    @staticmethod
+    def _input_default(entry: Any) -> tuple[bool, Any]:
+        """
+        The value ComfyUI's own form would put in a node input, from that input's entry in
+        /object_info: (True, value), or (False, None) for an input that has to be wired to
+        another node (an image, a model...) and so cannot be invented.
+        """
+        if not isinstance(entry, (list, tuple)) or not entry:
+            return False, None
+        kind = entry[0]
+        opts = entry[1] if len(entry) > 1 and isinstance(entry[1], dict) else {}
+        if isinstance(kind, list) or kind == "COMBO":
+            choices = kind if isinstance(kind, list) else (opts.get("options") or [])
+            if "default" in opts and (not choices or opts["default"] in choices):
+                return True, opts["default"]
+            return (True, choices[0]) if choices else (False, None)
+        if "default" in opts:
+            return True, opts["default"]
+        if kind == "BOOLEAN":
+            return True, False
+        if kind == "STRING":
+            return True, ""
+        if kind in ("INT", "FLOAT"):
+            return True, opts.get("min", 0)
+        return False, None
+
+    async def _fill_missing_inputs(
+        self, workflow: dict[str, Any], response: httpx.Response
+    ) -> dict[str, dict[str, Any]]:
+        """
+        A node in ComfyUI gets new inputs when it is updated (RIFE VFI gained torch_compile,
+        batch_size and dtype), and ComfyUI then refuses a workflow written for the old node:
+        "required_input_missing". When that is the ONLY thing wrong, ask ComfyUI what the node
+        offers and add the defaults to the workflow, in place. Returns what was added, node by
+        node; {} when there is nothing to add or it cannot be done safely (then the caller shows
+        ComfyUI's own message).
+        """
+        try:
+            errors = (response.json() or {}).get("node_errors") or {}
+        except ValueError:
+            return {}
+        if not errors:
+            return {}
+        wanted: dict[str, list[str]] = {}
+        for node_id, info in errors.items():
+            for e in (info or {}).get("errors") or []:
+                if e.get("type") != "required_input_missing":
+                    return {}                      # some other problem: do not guess
+                name = (e.get("extra_info") or {}).get("input_name") or e.get("details")
+                if name:
+                    wanted.setdefault(str(node_id), []).append(str(name))
+        plan: dict[str, dict[str, Any]] = {}
+        for node_id, names in wanted.items():
+            node = workflow.get(node_id)
+            class_type = node.get("class_type") if isinstance(node, dict) else None
+            if not class_type:
+                return {}
+            try:
+                r = await self._http().get(f"/object_info/{class_type}", timeout=20.0)
+                spec = ((((r.json() or {}).get(class_type) or {}).get("input") or {})
+                        if r.status_code == 200 else {})
+            except Exception as e:  # noqa: BLE001
+                log.warning("could not ask ComfyUI about %s: %s", class_type, e)
+                return {}
+            required = spec.get("required") or {}
+            for name in names:
+                ok, value = self._input_default(required.get(name))
+                if not ok:
+                    return {}
+                plan.setdefault(node_id, {})[name] = value
+        for node_id, values in plan.items():
+            workflow[node_id].setdefault("inputs", {}).update(values)
+        return plan
+
+    async def queue(self, workflow: dict[str, Any]) -> str:
+        client_id = uuid.uuid4().hex
+        r = await self._post_prompt(workflow, client_id)
+        if r.status_code == 400:
+            filled = await self._fill_missing_inputs(workflow, r)
+            if filled:
+                log.warning("ComfyUI wanted inputs this workflow does not set; added their "
+                            "defaults and sent it again: %s", filled)
+                r = await self._post_prompt(workflow, client_id)
         if r.status_code >= 400:
             # ComfyUI returns a useful node-level error here; pass it through.
             raise ComfyError(f"ComfyUI rejected the workflow (HTTP {r.status_code}): {r.text[:800]}")
